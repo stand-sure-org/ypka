@@ -1,8 +1,19 @@
 # Design: stand-up digest
 
-**Version:** 0.1 (proposed, nothing built)
+**Version:** 0.2 (modules, MCP, review UI; nothing built)
 **Date:** 2026-12-27
-**Changes:** First draft, from DECISION 0.1.
+**Changes:** v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+
+## 0. Modules (D7, D8)
+
+| Module | Public? | Does | Offers over MCP |
+|---|---|---|---|
+| `github` | Yes | Reads pull requests and issues with a read-only token | A pull request's name and state; what awaits a person's review |
+| `digest` | Yes; nothing private is in the code | Everything in sections 1 to 6 | Read the items; no tool that changes anything |
+| `stand-up` | Perhaps, if it only uses MCP (D8) | Not designed here; belongs with cygnus/roci | - |
+
+Repository names, tokens and model choices are configuration on the owner's Mac, never in a public
+repository. The digest's MCP server is off by default until Q6 is answered.
 
 ## 1. What the owner sees
 One page, most urgent first:
@@ -16,7 +27,9 @@ One page, most urgent first:
 "None found" is written as "none found in what was captured", never as "nothing is waiting". If
 GitHub or a model failed, the page says so at the top.
 
-**Review pass (D2).** `ypka review ID ok|wrong|follow-up`. A `follow-up` returns under Still open in the
+**Review pass (D2, D9).** The page is a small web page served on loopback only, with three buttons on each
+item: ok, wrong, follow-up. Each request that changes a mark carries a token from the page, so another
+site open in the browser cannot set one. A `follow-up` returns under Still open in the
 next digest until it is marked `ok`. A `wrong` counts against the digest's accuracy (section 6).
 
 ## 2. Flow
@@ -36,7 +49,7 @@ SeeSaw memos + payloads  ->  groups  ->  notes  ->  items  ->  check  ->  page
    the groups it came from. A source that does not exist is dropped. An unreadable reply is asked
    again in two halves.
 4. **Items (model).** For each project: merge notes about the same thing and keep the last state.
-5. **GitHub (code, Q1).** Look up the pull requests that the notes or window titles name, and list those
+5. **GitHub (code, through the `github` module).** Look up the pull requests that the notes or window titles name, and list those
    awaiting the owner's review. GitHub's state replaces the model's.
 6. **Check (a second model).** Compare each item with its sources and mark doubtful ones "check this".
 7. **Page (code).**
@@ -52,10 +65,13 @@ SeeSaw deletes memos and payloads after 24 hours, so a digest cannot be written 
 - A run covers everything since the last good run, at most 24 hours.
 - Groups are saved before a memo is acknowledged, so a crash or a failed model does not lose the day.
   They are deleted once the page is written.
+- One run at a time, under a lock. Groups are stored by memo id, so a second read changes nothing, and
+  groups left by a failed run go into the next page.
 - If the Mac was off for longer, the page names the hours that are missing.
 
 ## 4. Privacy and safety
-- Captured text goes only to models on loopback (D4). GitHub is sent repository names and pull request
+- Captured text goes only to models on loopback (D4): a model address that is not loopback is refused at
+  start, and no proxy is used. GitHub is sent repository names and pull request
   numbers, never captured text.
 - Pages, marks and saved groups are owner-only files (directory 0700, files 0600), outside any
   repository. Logs hold counts and ids, never text.
@@ -65,7 +81,8 @@ SeeSaw deletes memos and payloads after 24 hours, so a digest cannot be written 
 - SeeSaw captures the screen, so an open digest is captured too. Its own window is left out by title.
 
 ## 5. Models
-Any local Ollama model, set in configuration. Measured on one day (1,589 events, 13 clock hours):
+Any local Ollama model, set in configuration. Measured on one day (1,589 events, 13 clock hours), so
+the numbers are indicative only:
 
 | Writer | Unreadable replies | Items |
 |---|---:|---:|
@@ -86,10 +103,10 @@ Start with `qwen3-coder:30b` writing and `gemma4` checking. A run takes about fo
 - This is one day and one reader. The owner found nothing obviously wrong.
 
 ## 6. Is it good enough?
-Measured on the owner's marks over ten digests:
+Measured on the owner's marks over ten digests, once at least 100 items are marked:
 - **Correct:** at most 1 in 20 marked items is `wrong`.
 - **Not too lossy:** at most one important thing a day that the stand-up raised and the digest missed.
-  `ypka missed "..."` records one.
+  A box on the page records one.
 - **Useful:** the owner still opens it in the second week.
 
 If it fails, change the writer or the notes step before adding anything new.
@@ -101,9 +118,9 @@ Complexity points. Python 3.13 with uv, as in SeeSaw; tests first.
 |---|---|---:|---|
 | S1 | Collect and group; saved groups; missing hours | 5 | A day of SeeSaw's fixture memos gives the expected groups; a crash before the page loses none |
 | S2 | Notes, items, check and page, with a fake model in tests | 5 | The page renders from fixtures; bad sources and unreadable replies are handled |
-| S3 | GitHub names and state (Q1) | 3 | A merged pull request is never listed as waiting; no captured text is in any request |
-| S4 | Review marks, missed items, follow-ups | 3 | A follow-up returns the next day until marked `ok` |
-| S5 | Daily schedule | 2 | The page is ready before the stand-up; a failure is reported |
+| S3 | `github` module: names and state over MCP; the digest uses it | 5 | A merged pull request is never listed as waiting; no captured text is in any request |
+| S4 | Review UI: marks, missed items, follow-ups | 5 | A follow-up returns the next day until marked `ok`; a request without the page's token changes nothing |
+| S5 | Digest over MCP and a daily run, when the stand-up exists (Q6) | 3 | An agent can read the items and change nothing; a failed run is reported |
 
 S1 and S2 give a usable digest by hand. **Not in this design:** acting on items, sorting them into do,
 defer, delegate or drop, notifications, and comparing the digest with the agents' own reports.
