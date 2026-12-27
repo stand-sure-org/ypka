@@ -43,6 +43,17 @@ def test_open_work_the_merge_forgot_is_put_back_and_the_rest_counted():
     assert result.minor == 1
 
 
+def test_work_opened_after_the_thing_that_finished_is_not_merged_away():
+    model = FakeModel(merge={"items": [{"kind": "done", "text": "t", "from": [1, 2]}]})
+    result = items.merge([n(1, "done first"), n(2, "opened later", "open")], model)
+    assert [(i.kind, i.text, i.notes) for i in result.items] == [
+        ("done", "t", [1]),
+        ("open", "opened later", [2]),
+    ]
+    settled_later = items.merge([n(1, kind="open"), n(2)], model)
+    assert [(i.kind, i.notes) for i in settled_later.items] == [("done", [1, 2])]
+
+
 def test_a_failed_merge_keeps_every_note():
     result = items.merge([n(1, "a"), n(2, "b")], FakeModel(merge="{"))
     assert [i.text for i in result.items] == ["a", "b"]

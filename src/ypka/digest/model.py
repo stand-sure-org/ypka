@@ -102,8 +102,10 @@ class Ollama:
             "format": schema,
             "stream": False,
             "think": False,
-            # By default a prompt that is too long is cut without a word.
+            # By default a prompt that is too long is cut, and a reply that fills the context
+            # pushes the start of the prompt out, both without a word.
             "truncate": False,
+            "shift": False,
             "keep_alive": "3m",
             "options": {"temperature": 0, "seed": 1, "num_ctx": CONTEXT, "num_predict": tokens},
         }

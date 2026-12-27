@@ -134,6 +134,22 @@ def test_digest_alone_collects_and_writes_the_page(ready, directory, monkeypatch
     assert "4 event(s)" in page.read_text()
 
 
+def test_digest_alone_collects_even_if_the_model_is_down(ready, directory, monkeypatch, capsys):
+    async def collect(*args):
+        return Counter({"saved": 2}), 0
+
+    def verify(self):
+        raise ModelDown("Ollama is not answering")
+
+    monkeypatch.setattr(cli, "_collect", collect)
+    monkeypatch.setattr(Verified, "verify", verify)
+    assert cli.main(["digest"]) == 1  # SeeSaw's copy expires in a day, so the memos come first
+    out = capsys.readouterr()
+    assert "2 saved" in out.out
+    assert "not answering" in out.err
+    assert saved(directory) == 1
+
+
 def test_digest_alone_stops_if_it_cannot_collect(ready, directory, monkeypatch):
     monkeypatch.setattr(cli.seesaw, "CONNECT_S", 0.3)
     monkeypatch.setenv("SEESAW_NATS_URL", "nats://127.0.0.1:1")

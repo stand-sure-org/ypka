@@ -149,16 +149,19 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
 - `config.toml` in the digest's directory lists the projects, and may name the models. Without it there is
   no page.
 - **Local means local.** Ollama also serves models from its own servers through the loopback address, so a
-  model that reports a remote host, or is named as a cloud model, is refused at start.
-- **Ollama cuts a prompt that is too long without saying so.** The digest asks it to refuse instead, and a
-  refused request is asked again in halves like an unreadable reply. A busy hour is split over several
+  model that reports a remote host, or is named as a cloud model, is refused before it is sent anything.
+- **Ollama drops part of a prompt that is too long, or that the reply pushes out, without saying so.** The
+  digest asks it to refuse or stop instead, and such a request is asked again in halves like an unreadable
+  reply. A busy hour is split over several
   requests, so no window is left out. A long window is shown to the writer by its start and end, and
   the page counts these.
+- Collecting comes before the models are checked, so a model that is down does not cost the day.
 - **When events are deleted.** Only after the page and its items are on disk. If a model is down, or no
   window could be read, there is no page and nothing is deleted. If some windows could not be read, the page
   says so and their events wait for the next page, within the 48 hours.
 - Hours carry their date, since a run usually crosses midnight.
-- The merge may not lose open work or invent a state: a waiting or open note it leaves out is put back, and
+- The merge may not lose open work or invent a state: a waiting or open note it leaves out, or
+  counts as finished by something earlier, is put back, and
   a state that none of its notes had is replaced by the last note's.
 - A page starts where the last one ended, so time with nothing captured between two pages is named.
 - Pull request names come from window titles only, until S3. The page has no marks until S4.

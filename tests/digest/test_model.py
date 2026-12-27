@@ -91,6 +91,7 @@ def test_the_request_offers_no_tools_and_refuses_a_cut_prompt(server, monkeypatc
     [(_, body)] = got
     assert "tools" not in body
     assert body["truncate"] is False
+    assert body["shift"] is False
     assert body["format"] == SCHEMA
 
 

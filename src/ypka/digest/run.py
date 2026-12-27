@@ -164,5 +164,6 @@ def _write(files: dict[Path, str]) -> None:
 
 def _prune(pages: Path, before: float) -> None:
     for path in pages.iterdir():
-        if path.stat().st_mtime < before:
+        ours = path.suffix in (".html", ".json", ".tmp")
+        if ours and path.stat().st_mtime < before:
             path.unlink()

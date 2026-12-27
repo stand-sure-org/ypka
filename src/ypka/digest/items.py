@@ -114,7 +114,7 @@ def merge(notes: Sequence[Note], model: Model) -> Merged:
             continue
         used: set[int] = set()
         for row in reply["items"]:
-            cited = [n for n in mine if n.n in row["from"]]
+            cited = _told(row["kind"], [n for n in mine if n.n in row["from"]])
             if cited:
                 used |= {n.n for n in cited}
                 out.items.append(_item(cited, row["kind"], one_line(row["text"])))
@@ -125,6 +125,15 @@ def merge(notes: Sequence[Note], model: Model) -> Merged:
                 else:
                     out.minor += 1
     return out
+
+
+def _told(kind: str, cited: list[Note]) -> list[Note]:
+    """The notes an item may speak for. A finished item does not cover work that was still waiting
+    or open after the last thing that finished: that note stays an item of its own."""
+    if kind in PENDING:
+        return cited
+    ends = [at for at, n in enumerate(cited, 1) if n.kind not in PENDING]
+    return cited[: ends[-1]] if ends else cited
 
 
 def _item(cited: list[Note], kind: str = "", text: str = "") -> Item:

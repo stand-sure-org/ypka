@@ -138,10 +138,13 @@ def test_pages_go_after_thirty_days(store, tmp_path):
     add(store, ev(1))
     first = make(store, tmp_path).path
     old = NOW.timestamp() - 31 * 86400
-    for p in (first, first.with_suffix(".json")):
+    other = first.with_name("mine.txt")
+    other.write_text("not a page")
+    for p in (first, first.with_suffix(".json"), other):
         os.utime(p, (old, old))
     add(store, ev(2))
     make(store, tmp_path, now=NOW.replace(hour=9))
     assert not first.exists()
     assert not first.with_suffix(".json").exists()
-    assert len(pages(tmp_path)) == 2
+    assert other.exists()
+    assert len(pages(tmp_path)) == 3

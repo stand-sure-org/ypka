@@ -50,11 +50,9 @@ def _fail(message: str, code: int) -> int:
 
 def _run(directory: Path, *, collect: bool, page: bool) -> int:
     models = None
-    if page:  # first, so that a wrong setting is found before anything is done
+    if page:  # a wrong setting is found before anything is done
         settings = config.load(directory)
         models = [Ollama(settings.ollama, name) for name in (settings.writer, settings.checker)]
-        for model in models:
-            model.verify()
     problems: list[str] = []
     code = 0
     if collect:
@@ -77,6 +75,8 @@ def _run(directory: Path, *, collect: bool, page: bool) -> int:
         code = 1 if outcomes["lost"] or outcomes["settle_error"] else 0
     if models is None:
         return code
+    for model in models:  # after collecting: SeeSaw's copy expires whether a model is up or not
+        model.verify()
     print("writing the page; this takes some minutes", flush=True)
     store = Store(directory)
     try:
