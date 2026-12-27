@@ -1,4 +1,5 @@
-"""``ypka digest collect`` and ``ypka digest status``. They print counts, never captured text."""
+"""``ypka digest``: collect, then write the page. Each half can be run alone. The commands print
+counts and the page's path, never captured text."""
 
 from __future__ import annotations
 
@@ -9,43 +10,93 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
 from nats.errors import Error as NatsError
 
-from ypka.digest import seesaw
+from ypka.digest import config, run, seesaw
 from ypka.digest.group import group
+from ypka.digest.model import ModelDown, Ollama
 from ypka.digest.store import Busy, Store, default_dir, locked
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ypka")
-    digest = parser.add_subparsers(dest="module", required=True).add_parser("digest")
-    commands = digest.add_subparsers(dest="command", required=True)
+    digest = parser.add_subparsers(dest="module", required=True).add_parser(
+        "digest", help="collect, then write the page"
+    )
+    commands = digest.add_subparsers(dest="command")
     commands.add_parser("collect", help="save the memos SeeSaw has waiting for ypka")
-    commands.add_parser("status", help="what is saved for the next digest")
+    commands.add_parser("page", help="write a page from what is saved")
+    commands.add_parser("status", help="what is saved for the next page")
     args = parser.parse_args(argv)
     directory = default_dir()
     if args.command == "status":
         return _status(directory)
-    password = os.environ.get(seesaw.PASSWORD_ENV)
-    if not password:
-        print(f"{seesaw.PASSWORD_ENV} is not set (run through fnox exec)", file=sys.stderr)
-        return 2
-    url = os.environ.get("SEESAW_NATS_URL", seesaw.DEFAULT_URL)
     try:
         with locked(directory):
-            outcomes, expired = asyncio.run(_collect(directory, url, password))
+            return _run(directory, collect=args.command != "page", page=args.command != "collect")
     except (Busy, ValueError) as exc:
-        print(f"ypka: {exc}", file=sys.stderr)
-        return 2
-    except (NatsError, OSError) as exc:  # the type only: a message can hold the address
-        print(f"ypka: cannot read SeeSaw's memos ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    print(", ".join(f"{n} {what}" for what, n in sorted(outcomes.items())) or "nothing new")
-    if expired:
-        print(f"{expired} events over 48 hours old deleted, never used in a digest")
-    return 1 if outcomes["lost"] or outcomes["settle_error"] else 0
+        return _fail(str(exc), 2)
+    except (ModelDown, run.NothingRead) as exc:
+        return _fail(f"{exc}. Nothing was deleted; run ypka digest page to try again", 1)
+
+
+def _fail(message: str, code: int) -> int:
+    print(f"ypka: {message}", file=sys.stderr)
+    return code
+
+
+def _run(directory: Path, *, collect: bool, page: bool) -> int:
+    models = None
+    if page:  # first, so that a wrong setting is found before anything is done
+        settings = config.load(directory)
+        models = [Ollama(settings.ollama, name) for name in (settings.writer, settings.checker)]
+        for model in models:
+            model.verify()
+    problems: list[str] = []
+    code = 0
+    if collect:
+        password = os.environ.get(seesaw.PASSWORD_ENV)
+        if not password:
+            return _fail(f"{seesaw.PASSWORD_ENV} is not set (run through fnox exec)", 2)
+        url = os.environ.get("SEESAW_NATS_URL", seesaw.DEFAULT_URL)
+        seesaw.check_url(url)
+        try:
+            outcomes, expired = asyncio.run(_collect(directory, url, password))
+        except (NatsError, OSError) as exc:  # the type only: a message can hold the address
+            return _fail(f"cannot read SeeSaw's memos ({type(exc).__name__})", 1)
+        print(", ".join(f"{n} {what}" for what, n in sorted(outcomes.items())) or "nothing new")
+        if expired:
+            late = f"{expired} event(s) over 48 hours old were deleted, never used in a page."
+            print(late)
+            problems.append(late)
+        if outcomes["lost"]:
+            problems.append(f"{outcomes['lost']} memo(s) could not be saved.")
+        code = 1 if outcomes["lost"] or outcomes["settle_error"] else 0
+    if models is None:
+        return code
+    print("writing the page; this takes some minutes", flush=True)
+    store = Store(directory)
+    try:
+        result = run.make(
+            store,
+            directory,
+            settings.projects,
+            *models,
+            now=datetime.now().astimezone(),
+            problems=problems,
+        )
+    finally:
+        store.close()
+    if result is None:
+        print("nothing saved, so no page")
+        return code
+    print(", ".join(f"{n} {kind}" for kind, n in result.kinds.items()) or "no items")
+    print(f"{result.used} events used, {result.held} kept for the next page")
+    print(result.path)
+    return code
 
 
 async def _collect(directory: Path, url: str, password: str) -> tuple[Counter[str], int]:

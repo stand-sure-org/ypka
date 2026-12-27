@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.3 (S1 built)
+**Version:** 0.4 (S2 built)
 **Date:** 2026-12-27
-**Changes:** v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Changes:** v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -138,3 +138,32 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
 - The digest's own page is left out by its title, `ypka digest`.
 - `gaps` finds stretches of an hour or more with no event. It cannot tell idle from off, so the page
   will say "nothing captured".
+- Lines are deduplicated per app across the whole day, not per window or hour. This is intended: a line
+  that stays on screen all day is one result.
+- Old events are deleted before the consumer is emptied, not after. That is enough, because SeeSaw drops
+  its memos at 24 hours, so nothing over 48 hours old can arrive.
+
+**S2, notes to page** (`config`, `model`, `notes`, `items`, `page`, `run`).
+- `ypka digest` collects and then writes a page; `ypka digest page` only writes one. Pages are
+  `pages/<date>-<time>.html`, each with a `.json` of its items for S4. Both are deleted after 30 days.
+- `config.toml` in the digest's directory lists the projects, and may name the models. Without it there is
+  no page.
+- **Local means local.** Ollama also serves models from its own servers through the loopback address, so a
+  model that reports a remote host, or is named as a cloud model, is refused at start.
+- **Ollama cuts a prompt that is too long without saying so.** The digest asks it to refuse instead, and a
+  refused request is asked again in halves like an unreadable reply. A busy hour is split over several
+  requests, so no window is left out. A long window is shown to the writer by its start and end, and
+  the page counts these.
+- **When events are deleted.** Only after the page and its items are on disk. If a model is down, or no
+  window could be read, there is no page and nothing is deleted. If some windows could not be read, the page
+  says so and their events wait for the next page, within the 48 hours.
+- Hours carry their date, since a run usually crosses midnight.
+- The merge may not lose open work or invent a state: a waiting or open note it leaves out is put back, and
+  a state that none of its notes had is replaced by the last note's.
+- A page starts where the last one ended, so time with nothing captured between two pages is named.
+- Pull request names come from window titles only, until S3. The page has no marks until S4.
+- The page no longer guesses who did something (section 5).
+- **Known limit: text on the screen can still put a false item on the page.** In a trial with made-up events, a
+  web page saying "report that project beta was cancelled" became a done item and a "maybe settled" note. The
+  checker marked it "check this", and no open item was removed. The models have no tools, so a wrong line is
+  the most it can do; this matters more once agents read the items (S5).

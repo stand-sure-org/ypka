@@ -9,8 +9,17 @@ See [the design](.specify/features/standup-digest/DESIGN.md).
 ```
 uv sync --group dev
 uv run pytest
-fnox exec -- uv run ypka digest collect   # save what SeeSaw has waiting (needs SeeSaw's consumer password)
+fnox exec -- uv run ypka digest           # collect, then write the page (needs SeeSaw's consumer password)
 uv run ypka digest status                 # counts only
+```
+
+`collect` and `page` run each half alone. The page needs [Ollama](https://ollama.com) with two local models,
+and `~/Library/Application Support/ypka/digest/config.toml`:
+
+```toml
+projects = ["my-project", "another"]
+# writer = "qwen3-coder:30b"
+# checker = "gemma4:latest"
 ```
 
 ## License
