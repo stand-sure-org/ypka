@@ -1,0 +1,17 @@
+# fnox secrets are local only (this repo is public)
+fnox.toml
+.fnox.toml
+fnox.local.toml
+.fnox.local.toml
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# captured data never belongs in the repository
+*.db
+*.db-journal
