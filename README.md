@@ -1,2 +1,14 @@
 Your Personal Knowledge Assistant (ypka)
 pronunciation "Yippee-ki-yay"
+
+## Modules
+
+**digest** (in build): a daily page of what is waiting on you, what was done, decided and is still open.
+See [the design](.specify/features/standup-digest/DESIGN.md).
+
+```
+uv sync --group dev
+uv run pytest
+fnox exec -- uv run ypka digest collect   # save what SeeSaw has waiting (needs SeeSaw's consumer password)
+uv run ypka digest status                 # counts only
+```

@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.2 (modules, MCP, review UI; nothing built)
+**Version:** 0.3 (S1 built)
 **Date:** 2026-12-27
-**Changes:** v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Changes:** v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -124,3 +124,17 @@ Complexity points. Python 3.13 with uv, as in SeeSaw; tests first.
 
 S1 and S2 give a usable digest by hand. **Not in this design:** acting on items, sorting them into do,
 defer, delegate or drop, notifications, and comparing the digest with the agents' own reports.
+
+## 8. As built
+**S1, collect and group** (`src/ypka/digest/`: `seesaw`, `store`, `group`).
+- `ypka digest collect` empties ypka's SeeSaw consumer into `~/Library/Application Support/ypka/digest/`.
+  A memo is acknowledged only after its event is committed. `ypka digest status` prints counts.
+- **Events are saved, not groups**, one row per memo id, and grouped when the page is written. A memo
+  that comes twice is then harmless.
+- **Events older than 48 hours are deleted** at the next collect, even if no page used them. Otherwise a
+  digest that keeps failing would become a long copy of the captured text. Deleted text is overwritten.
+- Lines that differ only in a time, duration, percentage or token count are one line. Other numbers
+  count: the prototype ignored them all, so "merged #61" and "merged #62" became one result.
+- The digest's own page is left out by its title, `ypka digest`.
+- `gaps` finds stretches of an hour or more with no event. It cannot tell idle from off, so the page
+  will say "nothing captured".
