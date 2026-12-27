@@ -12,3 +12,7 @@ uv run pytest
 fnox exec -- uv run ypka digest collect   # save what SeeSaw has waiting (needs SeeSaw's consumer password)
 uv run ypka digest status                 # counts only
 ```
+
+## License
+
+[Apache 2.0](LICENSE). The license covers the code, not the name or logo: see [TRADEMARK.md](TRADEMARK.md).
