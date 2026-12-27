@@ -43,7 +43,7 @@ def default_dir() -> Path:
 @contextmanager
 def locked(directory: Path) -> Iterator[None]:
     """One run at a time (DESIGN 3)."""
-    _private_dir(directory)
+    private_dir(directory)
     fd = os.open(directory / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         try:
@@ -57,7 +57,7 @@ def locked(directory: Path) -> Iterator[None]:
 
 class Store:
     def __init__(self, directory: Path) -> None:
-        _private_dir(directory)
+        private_dir(directory)
         path = directory / "events.db"
         # Made here, not by SQLite, so it is never readable by others, whatever the umask.
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -107,7 +107,7 @@ class Store:
         self._db.close()
 
 
-def _private_dir(directory: Path) -> None:
+def private_dir(directory: Path) -> None:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if stat.S_IMODE(directory.stat().st_mode) != 0o700:
         directory.chmod(0o700)

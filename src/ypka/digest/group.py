@@ -40,6 +40,7 @@ class Group:
     minutes: float = 0.0
     events: int = 0
     lines: list[str] = field(default_factory=list)
+    event_ids: list[str] = field(default_factory=list)
 
 
 def group(events: Sequence[Event], tz: tzinfo | None = None) -> list[Group]:
@@ -59,6 +60,7 @@ def group(events: Sequence[Event], tz: tzinfo | None = None) -> list[Group]:
         after = events[i + 1].ts_ms - ev.ts_ms if i + 1 < len(events) else LAST_MIN * 60_000
         g.minutes += min(after / 60_000, MAX_GAP_MIN)
         g.events += 1
+        g.event_ids.append(ev.id)
         g.end_ms = ev.ts_ms
         for raw in ev.text.splitlines():
             line = re.sub(r"[ \t]{2,}", " ", raw).strip(" \t│|")
