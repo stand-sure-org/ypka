@@ -10,16 +10,8 @@ from ypka.digest import run
 from ypka.digest.facts import Facts
 from ypka.digest.items import Ref
 from ypka.digest.model import ModelDown
-from ypka.digest.store import Store
 
 NOW = datetime(2026, 1, 2, 6, 5, 9, tzinfo=UTC)
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path)
-    yield s
-    s.close()
 
 
 def add(store, *events):

@@ -41,6 +41,12 @@ class ItemOut(TypedDict):
     hour: str
     text: str
     source: Literal["screen", "github"]
+    since: str
+    """The hour it was first pending, if that was on an earlier page."""
+    seen_today: bool
+    """False for an item kept from an earlier page: nothing about it was on the screen since."""
+    earlier_words: list[str]
+    """How earlier pages put what is probably the same work."""
     verify: bool
     """True when there are doubts. Small models read a plain yes or no better than an empty list."""
     doubts: list[str]
@@ -51,6 +57,8 @@ class Items(TypedDict):
     page: str
     start: str
     end: str
+    gone_quiet: list[str]
+    """Pending items with no sign for a week. This page is the last to name them."""
     problems: list[str]
     """What failed, and hours with nothing captured. The page may be missing something there."""
     items: list[ItemOut]
@@ -108,6 +116,7 @@ def build(directory: Path) -> MCPServer:
             return Items(
                 page=page,
                 **_span(doc),
+                gone_quiet=doc.get("gone_quiet", []),
                 problems=_problems(doc),
                 items=[
                     _item(page, i)
@@ -164,6 +173,9 @@ def _item(page: str, i: dict[str, Any]) -> ItemOut:
         hour=i["hour"],
         text=i["text"],
         source="github" if github else "screen",
+        since=i.get("since", ""),
+        seen_today=not i.get("carried", False),
+        earlier_words=i.get("was", []),
         verify=bool(doubts),
         doubts=doubts,
         refs=[
@@ -191,5 +203,6 @@ def _doubts(i: dict[str, Any]) -> list[str]:
         case _:
             out.append("the checker could not confirm it")
     if later := i["maybe_settled_by"]:
-        out.append(f"a later note may settle it: {later}")
+        how = "probably settles" if i.get("probably_settled") else "may settle"
+        out.append(f"a later note {how} it: {later}")
     return out

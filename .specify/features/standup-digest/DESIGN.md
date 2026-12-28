@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.6 (agents can read)
+**Version:** 0.7 (carry-over)
 **Date:** 2026-12-28
-**Changes:** v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Changes:** v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -122,8 +122,11 @@ Complexity points. Python 3.13 with uv, as in SeeSaw; tests first.
 | S4 | Review UI: marks, missed items, follow-ups | 5 | A follow-up returns the next day until marked `ok`; a request without the page's token changes nothing |
 | S5a | Digest over MCP, for a local agent (D10) | 2 | An agent can read the items and change nothing |
 | S5b | A daily run, when the stand-up exists | 1 | A failed run is reported |
+| S6 | Carry-over of pending work (D14) | 3 | A pending item is on every page until it is settled or named as gone quiet |
+| S7 | Needs attention on GitHub (D15) | 3 | A new serious alert or failing main branch is on the next page; old ones are a count |
+| S8 | The first local agent (D16, D11); needs a design of its own | ? | - |
 
-S1 and S2 give a usable digest by hand. After S3 comes S5a, then S4 (D10). **Not in this design:** acting on items, sorting them into do,
+S1 and S2 give a usable digest by hand. After S3 comes S5a (D10), then S6, S7 and S8, then S4. **Not in this design:** acting on items, sorting them into do,
 defer, delegate or drop, notifications, and comparing the digest with the agents' own reports.
 
 ## 8. As built
@@ -210,3 +213,26 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
 - An item's id holds its page (`2026-01-01-060000/d3`), so it still means the same item tomorrow.
 - The server says that all of it is data. That is advice to a model, not a barrier, so an agent that can act must
   not act on an item alone (D11).
+
+**S6, carry-over** (`carry`). A page covers only the time since the last one, so without this a second page in a
+day would lose sight of what the first one said was waiting.
+- Each page starts from what was still pending on the last one. Only the last page is read, except that pages
+  from before the carry-over all count. The items GitHub added are asked for afresh.
+- A carried item keeps its doubts and says when it was first pending. GitHub is asked about its pull requests again.
+- **An item leaves in one of four ways, and each is on a page:** GitHub settles it; it is probably settled; it is
+  joined to a newer item; or it has gone quiet.
+- **Probably settled** takes three things: the writer picked a note as the end of the item, the note shares a word
+  with it that is not the project's name, and the writer says yes to a stricter question. The item is shown once
+  more with that note.
+- **Joined:** the writer says that an item of today is the same piece of work. The older words stay on the item, in
+  case it is not. An item that waits for the owner is never joined to one that is only open.
+- **Gone quiet:** a week without a sign on the screen, or two days if a note may have settled it.
+- Carried items that may be settled have a section of their own, so that Waiting stays short.
+
+| Says a note ended the item | Notes the writer picked (18) | Other notes, same project (44) | Notes of another project (22) |
+|---|---:|---:|---:|
+| `gemma4`, strict question | 8 | 12 | 5 |
+| `qwen3-coder:30b`, strict question | 9 | 9 | 4 |
+| `qwen3-coder:30b` and a word in common | 6 | 2 | 0 |
+
+The rule was chosen on the same few pages it was measured on, so the numbers flatter it.
