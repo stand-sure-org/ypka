@@ -52,19 +52,18 @@ class GitHubModule:
         self._command = command
 
     def facts(self, wanted: Sequence[Key]) -> Facts:
-        try:
-            return asyncio.run(self._ask(wanted[:MOST], len(wanted) - MOST))
-        except Exception as exc:  # another process: anything may come back
-            why = _reason(exc)
-        return Facts(
-            problems=[
-                f"GitHub could not be read ({why}). What is merged, and what awaits your "
-                "review, is only as the screen showed it."
-            ]
-        )
-
-    async def _ask(self, wanted: Sequence[Key], over: int) -> Facts:
         out = Facts()
+        try:
+            asyncio.run(self._ask(out, wanted[:MOST], len(wanted) - MOST))
+        except Exception as exc:  # another process: anything may come back
+            out.problems.append(
+                f"GitHub could not be read ({_reason(exc)}). Some of what is merged, or awaits "
+                "your review, is only as the screen showed it."
+            )
+        return out
+
+    async def _ask(self, out: Facts, wanted: Sequence[Key], over: int) -> None:
+        """Fills ``out`` as it goes, so a late failure keeps what was already answered."""
         server = StdioServerParameters(
             command=self._command[0], args=list(self._command[1:]), env=self.env
         )
@@ -86,7 +85,6 @@ class GitHubModule:
                 f"{unread} of {len(self.repositories)} repositories could not be read on GitHub, "
                 "so what awaits your review there is missing."
             )
-        return out
 
 
 def _reason(exc: BaseException) -> str:

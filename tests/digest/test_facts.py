@@ -46,3 +46,11 @@ def test_a_failure_is_a_problem_and_never_an_exception(hub):
 def test_the_module_gets_its_own_tokens_and_no_other_secret():
     env = GitHubModule([], [], {**ENV, "YPKA_GITHUB_TOKEN_ACME": "u", "GITHUB_TOKEN": "v"}).env
     assert set(env) == {"YPKA_GITHUB_TOKEN", "YPKA_GITHUB_TOKEN_ACME"}
+
+
+def test_a_late_failure_keeps_what_was_answered(hub):
+    hub.issue("acme/beta", 6, state="open")
+    hub.pulls("acme/beta", status=401)
+    facts = module(hub.base).facts([("acme/beta", 6)])
+    assert ("acme/beta", 6) in facts.known
+    assert "refused" in facts.problems[0]

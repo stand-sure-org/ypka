@@ -28,7 +28,7 @@ answers three questions:
 | D9 | **The review pass is marked in a UI.** | Owner, 2026-12-27 |
 | D10 | **The next reader is a local agent.** So the order is S3 (GitHub), then the read-only MCP part of S5, then S4 (UI). | Owner, 2026-12-28 |
 | D11 | **That agent only prepares work.** The owner approves anything that leaves the Mac or changes something. | Proposed |
-| D12 | **A pull request awaits the owner when it is open and not a draft**, in a repository the owner listed, and its author is not on the owner's ignore list. GitHub's own "review requested" is not used: the owner's agents do not set it, so that list was always empty. | Proposed |
+| D12 | **A pull request awaits the owner when it is open and not a draft**, in a repository the owner listed, and its author is not on the owner's ignore list. GitHub's own "review requested" is not used: the owner's agents do not set it, so that list was empty when checked on 2026-12-28. | Proposed |
 
 **The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from.
 

@@ -213,6 +213,15 @@ def test_github_s_title_and_state_replace_the_window_s():
     assert item.refs[61] == Ref("beta", "Renamed", URL61, "merged")
 
 
+def test_a_renamed_pull_request_is_known_by_its_old_title():
+    lines = "Fix the padding of the table is in"
+    groups = group([ev(1, "terminal", lines), ev(2, PR61, url=URL61)], UTC)
+    [item] = items.merge([n(1, "Merge #61: Fix the padding of the table")], FakeModel()).items
+    assert items.wanted([item], groups, [BETA]) == [(BETA, 61)]
+    items.add_names([item], groups, ["beta"], {(BETA, 61): Ref(BETA, "Renamed", URL61, "merged")})
+    assert (item.refs[61].title, item.text) == ("Renamed", "Merge #61")
+
+
 def test_the_same_name_under_another_owner_is_another_repository():
     title = "Something else altogether · Pull Request #61 · other/beta"
     groups = group([ev(1, title, url="https://github.com/other/beta/pull/61")], UTC)
@@ -239,6 +248,8 @@ def pending(text, *states, kind="waiting on you"):
         "#61 is ready to merge",
         "PR #61 awaiting review",
         "PR #61 needs your final approval",
+        "PR #61 needs to be reviewed",
+        "PR #61 needs to be merged",
     ],
 )
 @pytest.mark.parametrize("kind", ["waiting on you", "open"])
@@ -260,6 +271,8 @@ def test_the_rest_of_an_item_is_not_lost_with_its_merge():
         "Approve the install of #61",
         "Answer issue #61",
         "PR #61 needs a rebase before the merge",
+        "PR #61 needs deploy approval",
+        "PR #61 is waiting for install approval",
     ],
 )
 def test_work_that_only_names_a_merged_pull_request_still_waits(text):

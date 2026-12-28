@@ -191,3 +191,6 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
 - The state is looked up after the check, because the checker judges what the screen showed.
 - **Known limits.** The rule for what a merge settles reads English phrases, so an unusual one stays
   where it was, with the state beside it. A number that its sources do not tie to a repository stays bare.
+- **Measured on the prototype's day:** all 19 numbers asked about were answered; 23 of 29 numbers were named
+  (21 without GitHub). Of 5 waiting items, 2 moved to Still open, as their pull requests were merged. One
+  request to approve two pull requests stayed, because the second number could not be tied.

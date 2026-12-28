@@ -237,22 +237,27 @@ def add_names(
     """Names a number only when one of the item's own sources ties it to one repository. In the
     prototype a looser rule put an unrelated title on an item. ``facts`` are GitHub's, and replace
     what a window's title said."""
-    known = _heads(groups) | {(repo.lower(), n): r for (repo, n), r in (facts or {}).items()}
+    heads = _heads(groups)
+    known = heads | {(repo.lower(), n): r for (repo, n), r in (facts or {}).items()}
     by_id = {g.id: g for g in groups}
     for item in items:
         numbers = _numbers(item.text)
         sources = [by_id[i] for i in item.sources if i in by_id]
         for num in numbers:
             refs = [
-                replace(ref, repo=project_of(ref.repo, projects))
-                for (_, k), ref in known.items()
-                if k == num and any(_ties(g, ref.repo, num, ref.title) for g in sources)
+                (replace(ref, repo=project_of(ref.repo, projects)), titles)
+                for key, ref in known.items()
+                # A renamed pull request has two titles, and the screen may show the older one.
+                if key[1] == num
+                and (titles := {r.title for r in (ref, heads.get(key)) if r})
+                and any(_ties(g, ref.repo, num, t) for g in sources for t in titles)
             ]
             if len(refs) > 1:
-                refs = [r for r in refs if r.repo == item.project]
+                refs = [r for r in refs if r[0].repo == item.project]
             if len(refs) == 1:
-                item.refs[num] = refs[0]
-                item.text = _without(item.text, refs[0].title)
+                [(item.refs[num], titles)] = refs
+                for title in titles:
+                    item.text = _without(item.text, title)
         homes = {r.repo for r in item.refs.values()}
         if numbers and len(item.refs) == len(numbers) and len(homes) == 1:
             [home] = homes
@@ -265,7 +270,8 @@ _REFS = r"(?:the )?(?:(?:PRs?|pull requests?) )?#\d+(?:(?:, | and |, and )(?:PR 
 _ASKED = re.compile(
     rf"^(?:{_ACT}(?:(?: and |/|, ){_ACT})* {_REFS}"
     rf"|{_REFS} (?:is |are )?(?:awaits?|awaiting|waiting (?:for|on)|needs?|ready (?:for|to))"
-    rf" (?:to be |your |a |the )*(?:\w+ )?(?:{_ACT}d?|approval))(?P<rest>.*)$",
+    rf" (?:to be |your |a |the )*(?:(?:final|explicit|human) )?(?:{_ACT}(?:e?d)?|approval))"
+    r"(?P<rest>.*)$",
     re.IGNORECASE,
 )
 """An item that asks for the pull request itself to be merged, reviewed or approved."""
