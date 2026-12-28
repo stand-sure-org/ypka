@@ -11,7 +11,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
-from ypka.digest import carry, items, notes
+from ypka.digest import attention, carry, items, notes
 from ypka.digest.facts import Facts, GitHubFacts
 from ypka.digest.group import Group, gaps, group
 from ypka.digest.model import Model
@@ -56,7 +56,8 @@ def make(
     if len(noted.failed) == len(groups):
         raise NothingRead("the writer gave no usable reply, so no page was written")
     pages = directory / "pages"
-    earlier, quiet = carry.split_quiet(carry.load(pages), now.astimezone(tz))
+    loaded, unread = carry.load(pages)
+    earlier, quiet = carry.split_quiet(loaded, now.astimezone(tz))
     merged = items.merge(noted.notes, writer)
     carry.join(merged.items, earlier, writer)
     unsettled = items.find_settled(merged.items, noted.notes, writer)
@@ -73,6 +74,9 @@ def make(
     items.settle(merged.items)
     items.add_awaiting(merged.items, facts.awaiting, projects)
 
+    if facts.attention:
+        facts.attention.before = attention.seen(pages)
+
     private_dir(pages)
     start = _last_end(pages)
     if start is None:
@@ -88,10 +92,11 @@ def make(
         items=merged.items,
         groups=groups,
         gaps=gaps(events, start, end),
-        problems=[*facts.problems, *problems, *_problems(noted.failed, merged, unsettled)],
+        problems=[*facts.problems, *problems, *unread, *_problems(noted.failed, merged, unsettled)],
         cut=len(noted.cut),
         minor=merged.minor,
         quiet=quiet,
+        attention=facts.attention,
     )
     path = pages / f"{digest.made:%Y-%m-%d-%H%M%S}.html"
     _write({path: render(digest, tz), path.with_suffix(".json"): _record(digest)})
@@ -149,6 +154,7 @@ def _record(d: Digest) -> str:
         "problems": list(d.problems),
         "gaps": d.gaps,
         "gone_quiet": [i.text for i in d.quiet],
+        "attention": attention.record(d.attention),
         "items": rows,
     }
     return json.dumps(doc, ensure_ascii=False, indent=1)

@@ -105,6 +105,7 @@ class Item:
     verdict: str | None = None
     """None: not checked."""
     refs: dict[int, Ref] = field(default_factory=dict)
+    """For the numbers in ``text``, and in ``was``."""
     from_github: bool = False
     """GitHub's word, with no captured source behind it."""
     since: str = ""
@@ -113,6 +114,10 @@ class Item:
     """From an earlier page, with nothing about it on the screen since."""
     was: list[str] = field(default_factory=list)
     """Earlier words for the same work, kept in case it was not the same."""
+
+    def named(self) -> dict[int, Ref]:
+        """Only what ``text`` itself names: earlier words do not decide what becomes of it."""
+        return {n: self.refs[n] for n in sorted(_numbers(self.text)) if n in self.refs}
 
 
 @dataclass(slots=True)
@@ -306,8 +311,8 @@ def add_names(
                 [(item.refs[num], titles)] = refs
                 for title in titles:
                     item.text = _without(item.text, title)
-        homes = {r.repo for r in item.refs.values()}
-        if numbers and len(item.refs) == len(numbers) and len(homes) == 1:
+        homes = {r.repo for r in item.named().values()}
+        if numbers and numbers <= item.refs.keys() and len(homes) == 1:
             [home] = homes
             if home in projects:
                 item.project = home
@@ -332,20 +337,21 @@ def settle(items: Sequence[Item]) -> None:
     since the merge may be the very thing that made it the owner's turn."""
     for item in items:
         numbers = _numbers(item.text)
-        if item.kind not in PENDING or not numbers or set(item.refs) != numbers:
+        if item.kind not in PENDING or not numbers or not numbers <= item.refs.keys():
             continue
+        states = {r.state for r in item.named().values()}
         m = _ASKED.match(item.text)
-        if m and any(r.state in ("open", "draft") for r in item.refs.values()):
+        if m and states & {"open", "draft"}:
             # Not merged, whatever a model made of a later note.
             item.over, item.settled_by = False, None
-        elif m and all(r.state in ("merged", "closed") for r in item.refs.values()):
+        elif m and states <= {"merged", "closed"}:
             item.kind = "open" if m["rest"].strip(" .") else "done"
 
 
 def add_awaiting(items: list[Item], awaiting: Sequence[Ref], projects: Sequence[str]) -> None:
     """Pull requests that wait for the owner by GitHub's account, unless an item already says so."""
     waiting = [i for i in items if i.kind == "waiting on you" and not i.over]
-    listed = {r.url for i in waiting for r in i.refs.values()}
+    listed = {r.url for i in waiting for r in i.named().values()}
     for ref in awaiting:
         if ref.url not in listed:
             project = project_of(ref.repo, projects)

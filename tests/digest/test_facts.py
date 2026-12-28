@@ -2,10 +2,17 @@
 
 import sys
 
-from tests.github.fakes import pull
+import pytest
+
+from tests.github.fakes import dependabot, pull
 from ypka.digest.facts import GitHubModule
 
 ENV = {"YPKA_GITHUB_TOKEN": "t", "SEESAW_NATS_CONSUMER_PASSWORD": "not for the module"}
+
+
+@pytest.fixture(autouse=True)
+def beta(hub):
+    hub.quiet("acme/beta")
 
 
 def module(base, repos=("acme/beta",), env=ENV):
@@ -29,7 +36,7 @@ def test_nothing_to_look_up_still_asks_what_waits(hub):
     hub.pulls("acme/beta", pull(7))
     facts = module(hub.base).facts([])
     assert len(facts.awaiting) == 1
-    assert len(hub.asked) == 1
+    assert not [p for p in hub.paths() if "/issues/" in p]
 
 
 def test_a_repository_that_cannot_be_read_is_a_problem(hub):
@@ -39,7 +46,7 @@ def test_a_repository_that_cannot_be_read_is_a_problem(hub):
 
 def test_a_failure_is_a_problem_and_never_an_exception(hub):
     problems = module(hub.base, env={}).facts([("acme/beta", 6)]).problems
-    assert len(problems) == 2  # the names, and what awaits review
+    assert len(problems) == 3  # the names, what awaits review, and what needs attention
     assert all("YPKA_GITHUB_TOKEN is not set" in p for p in problems)
     broken = GitHubModule(["acme/beta"], [], ENV, ["/nowhere/python"])
     assert "GitHub could not be read" in broken.facts([]).problems[0]
@@ -64,3 +71,48 @@ def test_an_early_failure_does_not_stop_the_other_question(hub):
     facts = module(hub.base).facts([("acme/beta", 6)])
     assert len(facts.awaiting) == 1
     assert len(facts.problems) == 1
+
+
+def test_any_failure_of_one_question_leaves_the_other(hub, monkeypatch):
+    async def broken(*args):
+        raise RuntimeError("words that are not for the page")
+
+    monkeypatch.setattr(GitHubModule, "_known", broken)
+    hub.pulls("acme/beta", pull(7))
+    facts = module(hub.base).facts([("acme/beta", 6)])
+    assert len(facts.awaiting) == 1
+    assert "RuntimeError" in facts.problems[0]
+    assert "not for the page" not in facts.problems[0]
+
+
+def test_what_needs_attention(hub):
+    hub.pulls("acme/beta")
+    hub.alerts("acme/beta", "dependabot", dependabot(3, "critical"))
+    hub.refuse("acme/beta", "code", "no analysis found", 404)
+    hub.refuse("acme/beta", "secret", "Resource not accessible by personal access token")
+    facts = module(hub.base).facts([])
+    [alert] = facts.attention.alerts
+    assert (alert.repo, alert.what, alert.key, alert.level) == (
+        "acme/beta",
+        "dependabot",
+        "3",
+        "critical",
+    )
+    assert facts.attention.off == [("acme/beta", "code")]
+    assert facts.attention.unread == {("acme/beta", "secret")}
+    [problem] = facts.problems
+    assert "secret alerts in 1" in problem
+    assert "permission" in problem
+
+
+def test_not_known_is_not_nothing(hub, monkeypatch):
+    async def broken(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(GitHubModule, "_attention", broken)
+    hub.pulls("acme/beta", pull(7))
+    facts = module(hub.base).facts([])
+    assert facts.attention is None
+    assert len(facts.awaiting) == 1
+    [problem] = facts.problems
+    assert "needs attention" in problem

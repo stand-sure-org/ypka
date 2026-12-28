@@ -32,27 +32,36 @@ _SAME_SCHEMA: Schema = {
 _URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)")
 
 
-def load(pages: Path) -> list[Item]:
-    """What was still pending on the last page. Pages from before the carry-over did not repeat
-    what earlier ones held, so all of those count. GitHub's own items are asked for afresh, and
-    what was probably settled has been shown."""
+def load(pages: Path) -> tuple[list[Item], list[str]]:
+    """What was still pending on the last page, and in words what could not be read. Pages from
+    before the carry-over did not repeat what earlier ones held, so all of those count. GitHub's
+    own items are asked for afresh, and what was probably settled has been shown."""
     out: list[Item] = []
+    problems: list[str] = []
     for path in sorted(pages.glob("*.json"), reverse=True) if pages.is_dir() else ():
         try:
             doc = json.loads(path.read_text())
-            out += [
-                _item(i)
-                for i in doc["items"]
-                if i["kind"] in PENDING and not (i.get("from_github") or i.get("probably_settled"))
-            ]
+            rows = list(doc["items"])
         except (OSError, ValueError, KeyError, TypeError):
+            problems.append("An earlier page could not be read. What waited there may be missing.")
             continue
+        bad = 0
+        for i in rows:
+            try:
+                if i["kind"] in PENDING and not (i.get("from_github") or i.get("probably_settled")):
+                    out.append(_item(i))
+            except (KeyError, TypeError, AttributeError):
+                bad += 1
+        if bad:
+            problems.append(f"{bad} item(s) of an earlier page could not be read, and are missing.")
         if "gone_quiet" in doc:
             break
-    return out
+    return out, problems
 
 
 def _item(i: Mapping[str, Any]) -> Item:
+    if not all(isinstance(i[k], str) for k in ("project", "text", "hour")):
+        raise TypeError("not an item")
     later = i["maybe_settled_by"]
     return Item(
         project=i["project"],
@@ -92,6 +101,8 @@ def join(items: list[Item], earlier: Sequence[Item], model: Model) -> None:
         same.since = min(same.since or same.hour, old.since)
         words = [w for w in (old.text, *old.was) if w != same.text and w not in same.was]
         same.was += words[: MOST_WORDS - len(same.was)]
+        for num, ref in old.refs.items():
+            same.refs.setdefault(num, ref)
 
 
 def _same(old: Item, items: Sequence[Item], model: Model) -> Item | None:
@@ -120,14 +131,14 @@ def _same(old: Item, items: Sequence[Item], model: Model) -> Item | None:
 def wanted(items: Sequence[Item], repositories: Sequence[str]) -> list[Key]:
     """What to ask GitHub again. As ever, only a listed name is sent."""
     listed = {r.lower(): r for r in repositories}
-    keys = (_key(ref) for i in items if i.carried for ref in i.refs.values())
+    keys = (_key(ref) for i in items if i.since for ref in i.refs.values())
     return [(listed[k[0]], k[1]) for k in dict.fromkeys(keys) if k and k[0] in listed]
 
 
 def refresh(items: Sequence[Item], facts: Mapping[Key, Ref], projects: Sequence[str]) -> None:
     known = {(repo.lower(), n): ref for (repo, n), ref in facts.items()}
     for item in items:
-        if item.carried:
+        if item.since:  # carried, or joined to an earlier one
             for num, ref in item.refs.items():
                 if (key := _key(ref)) and (new := known.get(key)):
                     item.refs[num] = replace(new, repo=project_of(new.repo, projects))

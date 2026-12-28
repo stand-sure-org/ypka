@@ -9,6 +9,40 @@ def pull(number, title="A change", author="ada", draft=False):
     return {"number": number, "title": title, "draft": draft, "user": {"login": author}}
 
 
+def run(workflow, conclusion="success", at="2026-01-01", number=None, name=None):
+    return {
+        "id": number or workflow * 10,
+        "workflow_id": workflow,
+        "name": name or f"flow {workflow}",
+        "conclusion": conclusion,
+        "created_at": f"{at}T00:00:00Z",
+    }
+
+
+def dependabot(number, severity="high", package="left-pad", summary="It runs away"):
+    return {
+        "number": number,
+        "dependency": {"package": {"name": package}},
+        "security_advisory": {"severity": severity, "summary": summary},
+    }
+
+
+def scanned(number, level=None, severity="warning", description="A path is not checked"):
+    rule = {"severity": severity, "security_severity_level": level, "description": description}
+    return {"number": number, "rule": rule}
+
+
+def leaked(number, kind="Some API Key"):
+    return {"number": number, "secret_type_display_name": kind, "secret": "THE-SECRET-ITSELF"}
+
+
+ALERTS = {
+    "dependabot": "dependabot/alerts?state=open&severity=critical,high&per_page=100",
+    "code": "code-scanning/alerts?state=open&per_page=100&page=1",
+    "secret": "secret-scanning/alerts?state=open&hide_secret=true&per_page=100&page=1",
+}
+
+
 class FakeGitHub:
     """``answers`` maps a path to (status, document). ``asked`` holds every request."""
 
@@ -42,6 +76,33 @@ class FakeGitHub:
     def pulls(self, repo, *rows, page=1, status=200):
         path = f"/repos/{repo}/pulls?state=open&per_page=100&page={page}"
         self.answers[path] = (status, list(rows))
+
+    def quiet(self, repo, branch="main", archived=False):
+        """A repository in which nothing needs attention."""
+        doc = {"default_branch": branch, "archived": archived}
+        self.answers[f"/repos/{repo}"] = (200, doc)
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.runs(repo, event=event, branch=branch)
+        self.workflows(repo)
+        for what in ALERTS:
+            self.alerts(repo, what)
+
+    def runs(self, repo, *rows, event="push", branch="main", status=200):
+        query = f"branch={branch}&event={event}&status=completed&per_page=100"
+        doc = {"workflow_runs": list(rows)}
+        self.answers[f"/repos/{repo}/actions/runs?{query}"] = (status, doc)
+
+    def workflows(self, repo, *active, off=()):
+        rows = [{"id": n, "state": "active"} for n in active]
+        rows += [{"id": n, "state": "deleted"} for n in off]
+        path = f"/repos/{repo}/actions/workflows?per_page=100"
+        self.answers[path] = (200, {"workflows": rows})
+
+    def alerts(self, repo, what, *rows):
+        self.answers[f"/repos/{repo}/{ALERTS[what]}"] = (200, list(rows))
+
+    def refuse(self, repo, what, message, status=403):
+        self.answers[f"/repos/{repo}/{ALERTS[what]}"] = (status, {"message": message})
 
     def paths(self):
         return [path for _, path, _ in self.asked]

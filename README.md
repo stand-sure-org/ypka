@@ -21,7 +21,8 @@ projects = ["my-project", "another"]
 # writer = "qwen3-coder:30b"
 # checker = "gemma4:latest"
 
-# Optional: ask GitHub for names and states, and for open pull requests that await you
+# Optional: ask GitHub for names and states, for open pull requests that await you, and for failing
+# checks and serious alerts
 # repositories = ["my-org/my-project"]
 # ignore_authors = ["dependabot[bot]"]
 
@@ -31,10 +32,12 @@ projects = ["my-project", "another"]
 
 An agent then starts `ypka digest serve`, an MCP server on stdin and stdout that can only read.
 
-**github**: says what GitHub knows about pull requests and issues, over MCP (`python -m ypka.github`). It only
-reads. Give it a [fine-grained token](https://github.com/settings/personal-access-tokens) of its own, with
-read access to Pull requests and Issues and nothing more, as `YPKA_GITHUB_TOKEN`. Such a token covers one
-owner; for another owner, add `YPKA_GITHUB_TOKEN_<OWNER>` (capitals, `-` written as `_`).
+**github**: says what GitHub knows about pull requests and issues, and what needs attention there, over
+MCP (`python -m ypka.github`). It only reads. Give it a
+[fine-grained token](https://github.com/settings/personal-access-tokens) of its own as `YPKA_GITHUB_TOKEN`, with
+read-only access to Pull requests and Issues, and for what needs attention also to Actions, Dependabot alerts,
+Code scanning alerts and Secret scanning alerts. Nothing more. Without the last four, the page says what it
+could not read. Such a token covers one owner; for another owner, add `YPKA_GITHUB_TOKEN_<OWNER>` (capitals, `-` written as `_`).
 
 ## License
 

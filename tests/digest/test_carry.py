@@ -136,9 +136,58 @@ def test_pages_from_before_the_carry_over_all_count(store, tmp_path):
         doc = {"start_ms": 0, "end_ms": 1, "items": [old | {"text": text}]}
         (tmp_path / f"pages/1970-01-01-00000{n}.json").write_text(json.dumps(doc))
     (tmp_path / "pages/1970-01-01-000009.json").write_text("{")
-    assert [i.text for i in carry.load(tmp_path / "pages")] == ["Newer", "Older"]
-    second(store, tmp_path)
-    assert [i.text for i in carry.load(tmp_path / "pages")] == ["Newer", "Older"]
+    items, problems = carry.load(tmp_path / "pages")
+    assert [i.text for i in items] == ["Newer", "Older"]
+    assert len(problems) == 1
+    assert "could not be read" in second(store, tmp_path).path.read_text()
+    items, problems = carry.load(tmp_path / "pages")
+    assert ([i.text for i in items], problems) == (["Newer", "Older"], [])
+
+
+@pytest.mark.parametrize("bad", [{"text": None}, {"hour": 7}, {"refs": ["?"]}, {"refs": 1}, "?"])
+def test_a_bad_item_costs_only_itself(first, store, tmp_path, bad):
+    """It neither drops its page nor brings back what older pages held."""
+    result = second(store, tmp_path)
+    path = result.path.with_suffix(".json")
+    doc = page(result)
+    [good] = pending(result)
+    doc["items"] = [good | bad if isinstance(bad, dict) else bad, good | {"text": "Still here"}]
+    path.write_text(json.dumps(doc))
+    third = second(store, tmp_path, 2, 3000)
+    assert [i["text"] for i in pending(third)] == ["Still here"]
+    [problem] = page(third)["problems"]
+    assert "1 item(s) of an earlier page could not be read" in problem
+
+
+def test_a_joined_item_still_asks_github_about_the_earlier_pull_request(store, tmp_path):
+    def hub(*refs):
+        return FakeGitHub(Facts(known={("acme/alpha", r.number): r for r in refs}))
+
+    def ref(n, state):
+        return Ref("acme/alpha", f"T{n}", URL.replace("/5", f"/{n}"), state, n)
+
+    add(store, ev(1, text="alpha PR #5 is ready, please merge"))
+    asks = says(note("Merge PR #5", "waiting on you"))
+    make(store, tmp_path, now=DAY1, notes=asks, github=hub(ref(5, "open")))
+    add(store, ev(1500, text="alpha PR #7 is ready, please merge"))
+    github = hub(ref(5, "closed"), ref(7, "open"))
+    github.reply.awaiting = [ref(5, "open")]
+    result = make(
+        store,
+        tmp_path,
+        now=DAY1 + timedelta(days=1),
+        notes=says(note("Merge PR #7", "waiting on you")),
+        same={"same_as": 1},
+        github=github,
+    )
+    assert sorted(github.wanted) == [("acme/alpha", 5), ("acme/alpha", 7)]
+    # The earlier words do not hide a pull request that waits by itself.
+    assert {i["text"] for i in pending(result)} == {"Merge PR #7", "Review #5"}
+    assert "alpha #5</a>, closed" in result.path.read_text()
+    # And the older pull request does not keep the item once its own is merged.
+    github = hub(ref(5, "open"), ref(7, "merged"))
+    last = second(store, tmp_path, 2, 3000, github=github)
+    assert "Merge PR #7" not in [i["text"] for i in pending(last)]
 
 
 def test_a_model_does_not_overrule_github(store, tmp_path):
@@ -181,7 +230,8 @@ def test_github_s_own_items_are_asked_for_afresh(store, tmp_path):
 
 def test_only_a_listed_repository_is_asked_about_again():
     def one(url):
-        return Item("alpha", "open", "x", "h", [], refs={5: Ref("alpha", "T", url)}, carried=True)
+        refs = {5: Ref("alpha", "T", url)}
+        return Item("alpha", "open", "x", "h", [], refs=refs, since="h", carried=True)
 
     rows = [one(URL), one("https://github.com/private/words/pull/5"), one("https://x.test/")]
     assert carry.wanted(rows, ["Acme/Alpha"]) == [("Acme/Alpha", 5)]

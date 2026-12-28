@@ -1,14 +1,14 @@
 # Design: stand-up digest
 
-**Version:** 0.7 (carry-over)
+**Version:** 0.8 (needs attention)
 **Date:** 2026-12-28
-**Changes:** v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Changes:** v0.8 (from DECISION 0.5): S7 as built, and three repairs to S3 and S6 (section 8). v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
 | Module | Public? | Does | Offers over MCP |
 |---|---|---|---|
-| `github` | Yes | Reads pull requests and issues with a read-only token | A pull request's name and state; what awaits a person's review |
+| `github` | Yes | Reads pull requests, issues, checks and alerts with a read-only token | A pull request's name and state; what awaits a person's review; what needs attention |
 | `digest` | Yes; nothing private is in the code | Everything in sections 1 to 6 | Read the items; no tool that changes anything |
 | `stand-up` | Perhaps, if it only uses MCP (D8) | Not designed here; belongs with cygnus/roci | - |
 
@@ -19,10 +19,11 @@ repository. The digest's MCP server is off by default, and only for local models
 One page, most urgent first:
 
 1. **Waiting on you:** approvals, answers and actions, each with its project.
-2. **Review pass:** everything done, by project. Each item has the pull request's name and link where
+2. **Needs attention on GitHub:** failing checks and serious alerts, new ones by name (D15).
+3. **Review pass:** everything done, by project. Each item has the pull request's name and link where
    there is one, and a short id for marking it.
-3. **Decided**, then **Still open**, by project.
-4. **Coverage:** the hours seen, gaps, any step that failed, and the longest activity no item mentions.
+4. **Decided**, then **Still open**, by project.
+5. **Coverage:** the hours seen, gaps, any step that failed, and the longest activity no item mentions.
 
 "None found" is written as "none found in what was captured", never as "nothing is waiting". If
 GitHub or a model failed, the page says so at the top.
@@ -176,8 +177,8 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
   the most it can do; this matters more once agents read the items (S5).
 
 **S3, GitHub** (`src/ypka/github/`: `api`, `server`; in the digest, `facts` and part of `items`).
-- `python -m ypka.github` is an MCP server on stdin and stdout with two tools, `look_up` and
-  `awaiting_review`. The digest starts it, asks once per page, and stops it.
+- `python -m ypka.github` is an MCP server on stdin and stdout with the tools `look_up` and
+  `awaiting_review`, and since S7 `needs_attention`. The digest starts it, asks once per page, and stops it.
 - **It can only read.** The module sends GET and nothing else, and does not follow redirects, which would
   carry the token along. It uses `YPKA_GITHUB_TOKEN`, or `YPKA_GITHUB_TOKEN_<OWNER>` for one owner's
   repositories. It does not fall back on `GITHUB_TOKEN` or `gh`, whose tokens can often write.
@@ -228,9 +229,12 @@ day would lose sight of what the first one said was waiting.
 - **"Maybe settled" is only a remark.** The writer picks a note for almost every item, so the remark neither moves
   an item nor ends it early.
 - **Joined:** the writer says that an item of today is the same piece of work. The older words stay on the item, in
-  case it is not. An item that waits for the owner is never joined to one that is only open. Earlier items are not
+  case it is not, and so do their pull requests, which GitHub is asked about again. Only the numbers in the item's
+  own words decide what becomes of it. An item that waits for the owner is never joined to one that is only open. Earlier items are not
   compared with each other.
 - **Gone quiet:** a week without a sign on the screen.
+- **An item that cannot be read costs only itself.** The page says how many there were, or that a whole earlier page
+  could not be read.
 - Waiting and Still open list the items of today first, then those from earlier pages.
 
 | Says a note ended the item | Notes the writer picked (18) | Other notes, same project (44) | Notes of another project (22) |
@@ -241,3 +245,28 @@ day would lose sight of what the first one said was waiting.
 
 These are three pages of one owner, and nobody has judged which of the 7 are right. Until the review page exists
 (S4), an item with no pull request can only leave by this rule or by going quiet, so the lists will be long.
+
+**S7, needs attention on GitHub** (`src/ypka/github/attention.py`, and `attention` in the digest; D15).
+- `needs_attention` in the GitHub module reads four things for each listed repository. An archived one is left out.
+
+| What | Counts when |
+|---|---|
+| Failing checks | A workflow that is still active failed or timed out in its last run on the main branch, among runs started by a push, a schedule or by hand. A cancelled or skipped run decides nothing |
+| Secret alerts | Open. GitHub is asked to leave the secret out, and only the alert's sort and number are copied |
+| Dependabot alerts | Open, and critical or high |
+| Code scanning alerts | Open, and critical or high by security level; or an error, where the tool gives no such level |
+
+- **"Error" alone would be wrong for code scanning.** It is another scale: CodeQL reports high ones
+  as "warning", and other tools report low ones as "error".
+- **On the page:** a section after Waiting on you, with one line for each repository and those with something new
+  first. A new thing is named, at most five for a repository; the others are named on the next page. What an earlier page named is a count with a link.
+- **New means that no earlier page named it**, not that it is recent. Otherwise all that a token may see for the first
+  time would count as old and never be named. The page's JSON keeps what was named. What could not be read keeps
+  its place there, so it is not new again the next day. What was mended and fails again is new.
+- **Not turned on is not a failure.** GitHub answers 403 or 404 both for that and for a token that may not ask. Its words
+  tell them apart; they are matched and never shown. Words that are not known count as not read. What is not turned
+  on is a line under Coverage, and what could not be read is a problem at the top.
+- **These are not items.** The models do not see them, and they are not carried over: GitHub is asked each time.
+- An agent reads them with `needs_attention` of `ypka digest serve`. `known` is false when nothing is known.
+- **Known limits.** A check that is not a GitHub workflow is not seen. Of a repository's Dependabot alerts only the first
+  100 are read, and the page says so.
