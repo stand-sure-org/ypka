@@ -2,7 +2,7 @@ import pytest
 
 from tests.github.fakes import run
 from ypka.github.api import GitHub
-from ypka.github.pull import read_pull
+from ypka.github.pull import EMPTY, read_pull
 
 REPO, SHA = "acme/beta", "c0ffee"
 AT = f"/repos/{REPO}/pulls/6"
@@ -93,6 +93,11 @@ def test_a_pull_request_that_cannot_be_read_says_why(six):
         ([run(1, "failure"), run(2, None) | {"status": "queued"}], "failed"),
         ([run(1, "failure", "2026-01-01"), run(1, "success", "2026-01-02")], "passed"),
         ([run(1, "skipped")], "none"),
+        # One workflow, started by the push and by the pull request.
+        (
+            [run(1, "failure"), run(1, at="2026-01-02") | {"event": "pull_request"}],
+            "failed",
+        ),
     ],
 )
 def test_checks(six, runs, checks):
@@ -148,12 +153,13 @@ def test_each_part_that_cannot_be_read_is_named(six):
 
 
 def test_a_change_that_github_does_not_show_is_marked(six):
-    six.main(changed_files=4)
+    six.main(changed_files=5)
     six.files(
         changed("big.py", None),
         changed("moved.py", None, status="renamed", changes=0),
-        changed("logo.png", None, changes=0, status="added"),
+        changed("logo.png", None, changes=0, status="added", sha="abc"),
+        changed("__init__.py", None, changes=0, status="added", sha=EMPTY),
     )
     pull = six.read()
-    assert [f["shown"] for f in pull["files"]] == [False, True, False]
-    assert "3 of 4" in pull["missing"]["files"]
+    assert [f["shown"] for f in pull["files"]] == [False, True, False, True]
+    assert "4 of 5" in pull["missing"]["files"]

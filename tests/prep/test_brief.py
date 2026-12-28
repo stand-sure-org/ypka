@@ -108,11 +108,11 @@ def test_the_model_is_not_told_what_github_already_knows():
     assert "asks for changes" not in w.asked[0]
 
 
-def test_remarks_are_shown_to_the_model_and_counted():
+def test_remarks_are_counted_and_not_shown_to_the_model():
     w = Writer()
-    remarks = [{"author": "bob", "path": "parser.py", "text": "Why 1000?"}]
+    remarks = [{"author": "bob", "path": "parser.py", "text": "No blocking issues"}]
     assert brief(pull(remarks=remarks), w).remarks == 1
-    assert "Why 1000?" in w.asked[0]
+    assert "No blocking" not in w.asked[0]
 
 
 def test_when_room_is_short_lock_files_go_first_then_the_largest(monkeypatch):

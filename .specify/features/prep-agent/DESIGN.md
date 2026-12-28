@@ -87,13 +87,17 @@ installed one meets every measure. Time is the median on the owner's Mac, with t
 ## 7. As built
 **A1, read and brief** (`src/ypka/github/pull.py`, `src/ypka/prep/brief.py`). Nothing calls it yet: A3 puts it on the page.
 - The GitHub module's `read_pull` returns the changes, the remarks, and where checks and reviews stand.
-- **Checks:** each workflow by its last run on that commit. Any end but success counts as a failure, also a cancelled one.
+- **Checks:** each workflow by its last run on that commit, apart for a push and a pull request. Any end but success counts as a failure, also a cancelled one.
   Checks that are not GitHub workflows are not seen.
 - **Reviews:** each reviewer's last verdict. An approval of an earlier commit is told apart, and does not stop a merge
   suggestion.
-- **The model is not told about checks or approvals**, so it cannot repeat them wrongly. It does see the remarks.
+- **The model is not told about checks or approvals**, so it cannot repeat them wrongly. Remarks
+  are only counted for the owner, since they often say that all is well.
 - When a merge is held back, the model's reason goes too, since it argued for the merge. The brief lists what spoke against.
 - A pull request without any checks may still get "merge"; the brief says that there were none.
 - **A first look at three pull requests of this repository** with `qwen3-coder:30b`: 3 to 22 seconds each, and fair summaries.
-  But what to look at was mostly filler ("needs careful review"), and it never suggested a merge. A2 must solve this before
-  A3, hence the added measure in section 4.
+  But what to look at was mostly filler ("needs careful review"), and it wanted to merge only the smallest, a license
+  file. A2 must solve this before A3, hence the added measure in section 4.
+- **For A2:** the model's own suggestion is scored, before the rules, since a finished pull request is never open. The changes
+  are those of the commit that the review was about. Only public pull requests are used. Each point to look at must quote a
+  changed line, so that code can drop one that is made up.

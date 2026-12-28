@@ -8,6 +8,9 @@ from typing import Any, Literal, TypedDict
 
 from ypka.github.api import PER_PAGE, GitHub, NoAnswer, State, clean, state_of
 
+EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+"""Git's name for a file with nothing in it."""
+
 Checks = Literal["passed", "failed", "running", "none", "unknown"]
 Review = Literal["approved", "approved an earlier commit", "asks for changes", "none", "unknown"]
 
@@ -105,20 +108,22 @@ def _file(row: dict[str, Any]) -> File:
         path=clean(row["filename"]),
         status=str(row["status"]),
         patch=str(patch or ""),
-        # A file that was only moved has no patch and hides nothing.
-        shown=patch is not None or (row["status"] == "renamed" and not row["changes"]),
+        # A file that is empty, or was only moved, has no patch and hides nothing.
+        shown=patch is not None
+        or (not row["changes"] and (row["status"] == "renamed" or row.get("sha") == EMPTY)),
     )
 
 
 def _checks(github: GitHub, repo: str, head: str) -> tuple[Checks, list[str]]:
-    """GitHub's workflows, each by its last run on this commit that was not skipped. Any end that
+    """GitHub's workflows, each by its last run on this commit that was not skipped. A push and a
+    pull request can both start one, and each run counts. Any end that
     is not a success counts as a failure, also one that is new to this code."""
     query = f"actions/runs?head_sha={head}&per_page={PER_PAGE}"
     runs = github.get(repo, query)["workflow_runs"]
-    last: dict[int, dict[str, Any]] = {}
+    last: dict[tuple[int, str], dict[str, Any]] = {}
     for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
         if run["conclusion"] not in ("skipped", "neutral"):
-            last.setdefault(run["workflow_id"], run)
+            last.setdefault((run["workflow_id"], run["event"]), run)
     ended = [r for r in last.values() if r["status"] == "completed"]
     if failed := [clean(r["name"]) for r in ended if r["conclusion"] != "success"]:
         return "failed", failed

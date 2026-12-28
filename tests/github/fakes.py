@@ -13,6 +13,7 @@ def run(workflow, conclusion="success", at="2026-01-01", number=None, name=None)
     return {
         "id": number or workflow * 10,
         "workflow_id": workflow,
+        "event": "push",
         "name": name or f"flow {workflow}",
         "conclusion": conclusion,
         "created_at": f"{at}T00:00:00Z",

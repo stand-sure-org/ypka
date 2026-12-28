@@ -14,7 +14,6 @@ from ypka.github.pull import File, Pull
 ROOM = 50_000
 """Characters of changes in one request: about 17,000 tokens of code, of the 24,576 there are."""
 BODY = 3_000
-REMARKS = 6_000
 TOKENS = 900
 WORDS = 400
 CLOSER = "look closer"
@@ -74,6 +73,7 @@ class Brief:
     failed: list[str]
     review: str
     remarks: int
+    """How many. The model does not see them: they often say that all is well."""
     not_read: list[str]
     """Files that the model did not see."""
     writer: str
@@ -140,19 +140,10 @@ def _fitting(files: Sequence[File], room: int) -> list[File]:
 def _shown(pull: Pull, files: Sequence[File]) -> str:
     paths = {f["path"] for f in files}
     out = [f"TITLE: {pull['title']}", f"DESCRIPTION:\n{pull['body'][:BODY]}"]
-    if remarks := _talk(pull):
-        out.append(f"REMARKS BY OTHERS:\n{remarks[:REMARKS]}")
     if left := [f["path"] for f in pull["files"] if f["path"] not in paths]:
         out.append("CHANGED TOO, BUT NOT SHOWN TO YOU:\n" + "\n".join(left[:50]))
     out += [f"FILE {f['path']} ({f['status']}):\n{f['patch']}" for f in files]
     return "\n\n".join(out)
-
-
-def _talk(pull: Pull) -> str:
-    return "\n".join(
-        f"- {r['author']}{' on ' + r['path'] if r['path'] else ''}: {r['text']}"
-        for r in pull["remarks"]
-    )
 
 
 def _against(pull: Pull, not_read: Sequence[str]) -> list[str]:
@@ -175,8 +166,6 @@ def _against(pull: Pull, not_read: Sequence[str]) -> list[str]:
     for part in ("files", "remarks"):
         if why := pull["missing"].get(part):
             out.append(f"{part} could not all be read ({why})")
-    if len(_talk(pull)) > REMARKS:
-        out.append("not all remarks were read")
     if not_read:
         more = f" and {len(not_read) - 3} more" if len(not_read) > 3 else ""
         out.append(f"not read: {', '.join(not_read[:3])}{more}")
