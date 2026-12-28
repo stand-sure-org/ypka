@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from html import escape
 
@@ -14,6 +14,7 @@ from ypka.digest.attention import Attention, not_on, section
 from ypka.digest.config import OTHER
 from ypka.digest.group import PAGE_TITLE, Group
 from ypka.digest.items import Item, Ref
+from ypka.prep.brief import Brief
 
 SECTIONS = (
     ("waiting on you", "Waiting on you"),
@@ -29,6 +30,7 @@ _STYLE = """
 body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem }
 h1 { font-size: 1.5rem } h2 { font-size: 1.2rem; margin-top: 2rem } h3 { font-size: 1rem }
 li { margin: .35rem 0 } small, .doubt { opacity: .75 } .doubt { font-style: italic }
+.brief { margin: .2rem 0 .8rem 1rem; font-size: .9rem }
 .problems { border-left: 4px solid #c60; padding-left: 1rem }
 """
 
@@ -51,6 +53,8 @@ class Digest:
     """Pending items from earlier pages that this one lists for the last time."""
     attention: Attention | None = None
     """None: GitHub was not asked, or did not answer."""
+    briefs: Mapping[str, Brief] = field(default_factory=dict)
+    """By the pull request's address."""
 
     def numbered(self) -> list[tuple[str, Item]]:
         """In page order, each with the id that marks it on this page."""
@@ -89,15 +93,16 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
         rows = "".join(f"<li>{escape(p)}</li>" for p in d.problems)
         out.append(f'<div class="problems"><strong>Problems</strong><ul>{rows}</ul></div>')
     numbered = d.numbered()
+    briefs = dict(d.briefs)
     for kind, heading in SECTIONS:
         out.append(f"<h2>{heading}</h2>")
         rows = [(n, i) for n, i in numbered if i.kind == kind]
         if not rows:
             out.append(f"<p>{NONE}</p>")
-        out += _by_project([(n, i) for n, i in rows if not i.carried])
+        out += _by_project([(n, i) for n, i in rows if not i.carried], briefs)
         if earlier := [(n, i) for n, i in rows if i.carried]:
             out.append("<p><strong>From earlier pages</strong></p>")
-            out += _by_project(earlier)
+            out += _by_project(earlier, briefs)
         if d.attention and kind == "waiting on you":
             out += section(d.attention)
     if d.quiet:
@@ -109,16 +114,21 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
     return "\n".join(out)
 
 
-def _by_project(rows: Sequence[tuple[str, Item]]) -> list[str]:
+def _by_project(rows: Sequence[tuple[str, Item]], briefs: dict[str, Brief]) -> list[str]:
+    """Takes each brief that it shows out of ``briefs``, so that none is on the page twice."""
     out = []
     for project in dict.fromkeys(i.project for _, i in rows):
         out.append(f"<h3>{escape(project)}</h3><ul>")
-        out += [_row(n, i) for n, i in rows if i.project == project]
+        for number, item in rows:
+            if item.project == project:
+                refs = item.named().values() if item.kind == "waiting on you" else ()
+                mine = [b for r in refs if (b := briefs.pop(r.url, None))]
+                out.append(_row(number, item, "".join(_brief(b) for b in mine)))
         out.append("</ul>")
     return out
 
 
-def _row(number: str, i: Item) -> str:
+def _row(number: str, i: Item, briefs: str) -> str:
     doubt = ""
     if i.from_github:
         pass
@@ -134,7 +144,32 @@ def _row(number: str, i: Item) -> str:
     if i.was:
         words = "; ".join(f"“{_named(w, i.refs)}”" for w in i.was)
         doubt += f" <small>Earlier: {words}</small>"
-    return f'<li id="{number}">{_named(i.text, i.refs)} <small>{number}</small>{doubt}</li>'
+    return f'<li id="{number}">{_named(i.text, i.refs)} <small>{number}</small>{doubt}{briefs}</li>'
+
+
+def _brief(b: Brief) -> str:
+    def why(part: str) -> str:
+        return f" ({b.missing[part]})" if part in b.missing else ""
+
+    changes = f"<strong>Changes</strong>, by {escape(b.writer)}, not checked: {escape(b.changes)}"
+    if not b.changes:
+        changes = f"<strong>Changes:</strong> no summary ({escape(b.no_changes)})"
+    checks = b.checks + (f": {', '.join(b.failed)}" if b.failed else "")
+    if b.checks == "unknown":
+        checks = f"not known{why('checks')}"
+    review = f"not known{why('reviews')}" if b.review == "unknown" else b.review
+    review += f", {b.remarks} remark{'' if b.remarks == 1 else 's'}" if b.remarks else ""
+    review += f", remarks not all read{why('remarks')}" if "remarks" in b.missing else ""
+    rows = [
+        changes,
+        f"<strong>Checks:</strong> {escape(checks)}. <strong>Review:</strong> {escape(review)}.",
+    ]
+    if b.not_read:
+        more = f" and {len(b.not_read) - 3} more" if len(b.not_read) > 3 else ""
+        rows.append(f"The summary leaves out {escape(', '.join(b.not_read[:3]))}{more}.")
+    if "files" in b.missing:
+        rows.append(f"Its files could not all be read{escape(why('files'))}.")
+    return f'<div class="brief">{"<br>".join(rows)}</div>'
 
 
 def _named(text: str, refs: Mapping[int, Ref]) -> str:

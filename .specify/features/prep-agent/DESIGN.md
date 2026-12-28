@@ -1,18 +1,16 @@
 # Design: the first local agent, which prepares pull requests
 
-**Version:** 0.4 (A2: no model passed)
+**Version:** 0.5 (A3 built, without advice)
 **Date:** 2026-12-28
-**Changes:** v0.4: the comparison and its result (sections 4 and 7), and Q4. v0.3: A1 as built (section 7); section 4 made exact. v0.2: the owner answered Q1 to Q3. v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
+**Changes:** v0.5: the owner answered Q4, so the brief names no problem and gives no advice (sections 1, 2 and 6); A3 as built (section 7). v0.4: the comparison and its result (sections 4 and 7), and Q4. v0.3: A1 as built (section 7); section 4 made exact. v0.2: the owner answered Q1 to Q3. v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
 
 ## 1. What the owner gets
 Under each pull request that waits on the digest's page, a short brief:
 
-> **Changes:** the parser keeps empty lines; one new test file.
-> **Checks:** all passed. **Review:** approved, 2 remarks, none answered.
-> **Look at:** `parser.py`: the limit went from 100 to 1000 and no test covers it.
-> **Suggests:** merge after a look at the limit.
+> **Changes**, by gemma4, not checked: the parser keeps empty lines; one new test file.
+> **Checks:** passed. **Review:** approved, 2 remarks.
 
-The owner decides. The agent changes nothing, on GitHub or on the Mac (D11).
+It names no problem and does not say whether to merge (Q4). The owner decides. The agent changes nothing, on GitHub or on the Mac (D11).
 
 **Why pull requests first:** everything needed to prepare one can be read, and about half of what waited on the first
 three pages named one (8 of 17). An item such as "restart the gate" has no source to read, so it stays as it is.
@@ -20,18 +18,15 @@ three pages named one (8 of 17). An item such as "restart the gate" has no sourc
 ## 2. How it works
 
 ```
-waiting pull requests  ->  read from GitHub  ->  brief  ->  rules  ->  page and MCP
+waiting pull requests  ->  read from GitHub  ->  brief  ->  facts  ->  page and MCP
    (digest's items)          (code, GET)        (model)    (code)
 ```
 
 1. **Code reads** the description, changed files, reviews, comments and check results, with the GitHub module.
-2. **The model writes** the changes, what to look at, and a suggestion. It gets text and returns fields.
+2. **The model writes** what the pull request changes, and nothing else. It gets text and returns one field.
    It has no tools.
-3. **Code checks the reply.** A file that is not in the pull request is dropped. The state of checks and reviews comes from
-   GitHub, never from the model. "Merge" is not allowed when a check failed or is still running, a review asks for
-   changes, or part of the change was not read; the brief then says which.
-4. A brief is kept with the commit it was written for, and written again only when that commit, the checks or the reviews
-   change.
+3. **Code adds** where checks and reviews stand, from GitHub and never from the model, and names what was not read.
+4. A brief is written afresh for each page, which takes a few seconds, so it is never older than its page.
 
 **A fixed path, not an agent that picks its own steps.** Both were considered:
 
@@ -83,7 +78,7 @@ installed one meets every measure. Time is the median on the owner's Mac, with t
 |---|---|---:|---|
 | A1 | Read a pull request; the rules; a brief from a fake model | 5 | A reply that breaks a rule never reaches the page; only GET is sent |
 | A2 | Compare the models (section 4) | 3 | Done: none passed, so the design must change (Q4) |
-| A3 | Briefs on the page and in `ypka digest serve` | 3 | Each waiting pull request has a brief, or says why not |
+| A3 | Briefs on the page and in `ypka digest serve` | 3 | Built. Each waiting pull request has a brief, or says why not |
 
 ## 6. Decided by the owner, 2026-12-28
 
@@ -92,17 +87,10 @@ installed one meets every measure. Time is the median on the owner's Mac, with t
 | Q1 | Is D11 right: the agent only prepares, and the owner approves anything that leaves the Mac or changes something? | Yes |
 | Q2 | Pull requests first, and other waiting items later? | Yes |
 | Q3 | A fixed path rather than a loop, although D16 says "agent"? | Yes |
-
-**Open. A3 waits for it:**
-
-| # | Question | Proposed |
-|---|---|---|
-| Q4 | No installed model can tell what is wrong with a pull request. What should the brief promise? | Only what changed, from the model, and the checks and reviews, from GitHub. No "look at" and no suggestion |
-
-The other ways are to install a larger model and run the same comparison, or to stop here. The first may fail in the same way.
+| Q4 | No installed model can tell what is wrong with a pull request. What should the brief show? | A summary and GitHub's facts, no advice |
 
 ## 7. As built
-**A1, read and brief** (`src/ypka/github/pull.py`, `src/ypka/prep/brief.py`). Nothing calls it yet: A3 puts it on the page.
+**A1, read and brief** (`src/ypka/github/pull.py`, `src/ypka/prep/brief.py`). What it says of suggestions and points to look at was removed by A3.
 - The GitHub module's `read_pull` returns the changes, the remarks, and where checks and reviews stand.
 - **Checks:** each workflow by its last run on that commit, apart for a push and a pull request. Any end but success counts as a failure, also a cancelled one.
   Checks that are not GitHub workflows are not seen.
@@ -141,3 +129,16 @@ for each model:
   need a file that is not in the change, so nobody could find them from it. The result does not hang on them.
 - Only pull requests with under 45,000 characters of changes were used, so that every model saw the same. In two, images or a lock file were not shown.
 - One request to glm-4.7-flash failed with status 500.
+
+**A3, on the page** (`src/ypka/digest/briefs.py`, and parts of `facts`, `run`, `page` and `serve`).
+- A pull request gets a brief when an item waiting on the owner names it, its repository is listed in `config.toml`, and GitHub
+  does not call it merged or closed. It is shown once, under the first such item.
+- The checker's model writes it (`gemma4` unless the config says otherwise): no other was better at this, and it was the fastest.
+- Without the model's words the rest of the brief still stands. One that cannot be read at all is named under "Problems". Neither
+  costs the page.
+- At most 40 are read for one page.
+- An agent gets the brief with the pull request, in `read_items`.
+- The suggestion, the points to look at and the quote check of A2 are gone from the code. The set and the scripts are kept on the owner's Mac.
+- **The summaries were looked at** with the final prompt, on the 20 of A2: 1 was wrong (it mixed up the condition of a new rule). A Claude
+  model compared them with titles, descriptions and what it knew of the changes, not line by line. So the page says "not checked".
+- Read for real on three merged pull requests: all three got a brief, in 18 seconds with the reading.

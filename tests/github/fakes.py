@@ -78,6 +78,18 @@ class FakeGitHub:
         path = f"/repos/{repo}/pulls?state=open&per_page=100&page={page}"
         self.answers[path] = (status, list(rows))
 
+    def whole(self, repo, number, sha="c0ffee"):
+        """An open pull request with one changed file, no checks and no reviews."""
+        at = f"/repos/{repo}/pulls/{number}"
+        doc = {"number": number, "title": "A change", "state": "open", "head": {"sha": sha}}
+        self.answers[at] = (200, doc | {"changed_files": 1})
+        file = {"filename": "a.py", "status": "modified", "changes": 2, "patch": "-a\n+b"}
+        self.answers[f"{at}/files?per_page=100&page=1"] = (200, [file])
+        for path in (f"{at}/reviews", f"{at}/comments", f"/repos/{repo}/issues/{number}/comments"):
+            self.answers[f"{path}?per_page=100&page=1"] = (200, [])
+        runs = f"/repos/{repo}/actions/runs?head_sha={sha}&per_page=100&page=1"
+        self.answers[runs] = (200, {"workflow_runs": []})
+
     def quiet(self, repo, branch="main", archived=False):
         """A repository in which nothing needs attention."""
         doc = {"default_branch": branch, "archived": archived}

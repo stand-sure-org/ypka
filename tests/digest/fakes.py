@@ -36,6 +36,7 @@ class FakeModel:
                 ("over", "An open item and one later note"),
                 ("check", "Judge whether"),
                 ("same", "same piece of work"),
+                ("brief", "what a pull request changes"),
             )
             if word in system
         )
@@ -69,4 +70,5 @@ DEFAULTS = {
     "check": {"verdict": "supported"},
     "same": {"same_as": 0},
     "over": {"over": "no"},
+    "brief": {"changes": "It changes something."},
 }

@@ -199,3 +199,29 @@ async def test_a_client_can_start_it(tmp_path):
     async with Client(StdioServerParameters(command=sys.executable, args=["-c", start])) as client:
         reply = await client.call_tool("read_items", {})
     assert reply.structured_content["items"][0]["text"] == "Merged the parser"
+
+
+BRIEF = {
+    "repo": "acme/beta",
+    "number": 6,
+    "head": "c0ffee",
+    "changes": "It parses.",
+    "no_changes": "",
+    "checks": "failed",
+    "failed": ["CI"],
+    "review": "none",
+    "remarks": 1,
+    "missing": {"remarks": "late"},
+    "not_read": ["big.py"],
+    "writer": "w",
+}
+
+
+async def test_a_brief_comes_with_its_pull_request(tmp_path):
+    ref = {"repo": "beta", "number": 6, "title": "Parse it", "url": "u", "state": "open"}
+    rows = [item(refs=[ref | {"brief": BRIEF}]), item(id="d2", refs=[ref])]
+    write(tmp_path, "2026-01-01-060000", *rows)
+    first, second = (i["refs"][0]["brief"] for i in (await read(tmp_path))["items"])
+    assert (first["changes"], first["checks"], first["failed"]) == ("It parses.", "failed", ["CI"])
+    assert first["not_known"] == ["no summary of: big.py", "remarks: late"]
+    assert second is None

@@ -5,6 +5,7 @@ from ypka.digest.group import group
 from ypka.digest.items import Item, Ref
 from ypka.digest.notes import Note
 from ypka.digest.page import Digest, render
+from ypka.prep.brief import Brief
 
 
 def item(text="Merged the parser", kind="done", project="alpha", **more):
@@ -106,3 +107,68 @@ def test_coverage_names_the_gaps_and_what_no_item_mentions():
     cover = html[html.index("Coverage") :]
     assert "unused window" in cover
     assert "used</li>" not in cover.replace("unused", "")
+
+
+URL = "https://github.com/acme/beta/pull/6"
+
+
+def with_brief(*items, **more):
+    fields = {
+        "repo": "acme/beta",
+        "number": 6,
+        "head": "c0ffee",
+        "changes": "The parser keeps empty lines.",
+        "no_changes": "",
+        "checks": "passed",
+        "failed": [],
+        "review": "approved",
+        "remarks": 2,
+        "missing": {},
+        "not_read": [],
+        "writer": "w2",
+    } | more
+    waits = item("Review #6", "waiting on you", refs={6: Ref("beta", "Parse it", URL, "open", 6)})
+    return page(waits, *items, briefs={URL: Brief(**fields)})
+
+
+def test_a_brief_is_under_its_pull_request():
+    html = with_brief()
+    assert "The parser keeps empty lines." in html
+    assert "Checks:</strong> passed" in html
+    assert "Review:</strong> approved, 2 remarks" in html
+    assert "w2" in html
+
+
+def test_a_brief_is_shown_once():
+    ref = Ref("beta", "Parse it", URL, "open", 6)
+    html = with_brief(item("Merge #6", "waiting on you", refs={6: ref}))
+    assert html.count("The parser keeps empty lines.") == 1
+
+
+def test_a_brief_says_what_is_not_known():
+    html = with_brief(
+        changes="",
+        no_changes="cut short",
+        checks="unknown",
+        review="unknown",
+        missing={"checks": "refused", "reviews": "no reply", "remarks": "late", "files": "3 of 4"},
+        not_read=["a.py", "b.py", "c.py", "d.py"],
+    )
+    assert "no summary (cut short)" in html
+    assert "Checks:</strong> not known (refused)" in html
+    assert "Review:</strong> not known (no reply)" in html
+    assert "remarks not all read (late)" in html
+    assert "a.py, b.py, c.py and 1 more" in html
+    assert "3 of 4" in html
+
+
+def test_failed_checks_are_named():
+    assert "Checks:</strong> failed: CI, Lint" in with_brief(checks="failed", failed=["CI", "Lint"])
+
+
+def test_a_brief_is_escaped():
+    evil = "<script>alert(1)</script>"
+    html = with_brief(
+        changes=evil, checks="failed", failed=[evil], not_read=[evil], writer=evil, no_changes=evil
+    )
+    assert "<script" not in html

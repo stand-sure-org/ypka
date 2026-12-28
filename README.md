@@ -30,6 +30,9 @@ projects = ["my-project", "another"]
 # agents = "local"
 ```
 
+Under each pull request that waits on you, the page says what it changes (in a local model's words, not checked)
+and where its checks and reviews stand.
+
 An agent then starts `ypka digest serve`, an MCP server on stdin and stdout that can only read.
 
 **github**: says what GitHub knows about pull requests and issues, and what needs attention there, over
