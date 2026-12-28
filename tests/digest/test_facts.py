@@ -64,3 +64,15 @@ def test_an_early_failure_does_not_stop_the_other_question(hub):
     facts = module(hub.base).facts([("acme/beta", 6)])
     assert len(facts.awaiting) == 1
     assert len(facts.problems) == 1
+
+
+def test_any_failure_of_one_question_leaves_the_other(hub, monkeypatch):
+    async def broken(*args):
+        raise RuntimeError("words that are not for the page")
+
+    monkeypatch.setattr(GitHubModule, "_known", broken)
+    hub.pulls("acme/beta", pull(7))
+    facts = module(hub.base).facts([("acme/beta", 6)])
+    assert len(facts.awaiting) == 1
+    assert "RuntimeError" in facts.problems[0]
+    assert "not for the page" not in facts.problems[0]

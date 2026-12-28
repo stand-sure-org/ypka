@@ -68,7 +68,7 @@ class GitHubModule:
             for question in (self._known(client, wanted, out), self._awaiting(client, out)):
                 try:
                     await question
-                except _Failed as exc:
+                except Exception as exc:
                     if (problem := _unread(exc)) not in out.problems:
                         out.problems.append(problem)
 

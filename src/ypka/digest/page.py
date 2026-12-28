@@ -5,14 +5,14 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from html import escape
 
 from ypka.digest.config import OTHER
 from ypka.digest.group import PAGE_TITLE, Group
-from ypka.digest.items import Item
+from ypka.digest.items import Item, Ref
 
 SECTIONS = (
     ("waiting on you", "Waiting on you"),
@@ -97,7 +97,7 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
             out += _by_project(earlier)
     if d.quiet:
         out.append("<h2>Gone quiet</h2><p>Pending, but with no sign for a week. Not repeated.</p>")
-        rows = "".join(f"<li>{escape(i.project)}: {_text(i)}</li>" for i in d.quiet)
+        rows = "".join(f"<li>{escape(i.project)}: {_named(i.text, i.refs)}</li>" for i in d.quiet)
         out.append(f"<ul>{rows}</ul>")
     out += _coverage(d, tz)
     out.append("</body></html>\n")
@@ -127,26 +127,26 @@ def _row(number: str, i: Item) -> str:
     if i.since:
         doubt += f" <small>(since {escape(i.since)}:00)</small>"
     if i.was:
-        words = "; ".join(f"“{escape(w)}”" for w in i.was)
+        words = "; ".join(f"“{_named(w, i.refs)}”" for w in i.was)
         doubt += f" <small>Earlier: {words}</small>"
-    return f'<li id="{number}">{_text(i)} <small>{number}</small>{doubt}</li>'
+    return f'<li id="{number}">{_named(i.text, i.refs)} <small>{number}</small>{doubt}</li>'
 
 
-def _text(i: Item) -> str:
-    """The item's words, with the first mention of each named number replaced by its name."""
+def _named(text: str, refs: Mapping[int, Ref]) -> str:
+    """An item's words, with the first mention of each named number replaced by its name."""
     out: list[str] = []
     named: set[int] = set()
     at = 0
-    for m in re.finditer(r"(?:\b(?:PRs?|pull requests?|issues?) )?#(\d+)\b", i.text, re.I):
+    for m in re.finditer(r"(?:\b(?:PRs?|pull requests?|issues?) )?#(\d+)\b", text, re.I):
         num = int(m[1])
-        if num in named or not (ref := i.refs.get(num)):
+        if num in named or not (ref := refs.get(num)):
             continue
         named.add(num)
         link = f'<a href="{escape(ref.url)}">{escape(ref.repo)} #{num}</a>'
         link += f", {escape(ref.state)}" if ref.state else ""
-        out += [escape(i.text[at : m.start()]), f"“{escape(ref.title)}” ({link})"]
+        out += [escape(text[at : m.start()]), f"“{escape(ref.title)}” ({link})"]
         at = m.end()
-    return "".join([*out, escape(i.text[at:])])
+    return "".join([*out, escape(text[at:])])
 
 
 def _coverage(d: Digest, tz: tzinfo | None) -> list[str]:

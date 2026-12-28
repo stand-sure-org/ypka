@@ -56,7 +56,8 @@ def make(
     if len(noted.failed) == len(groups):
         raise NothingRead("the writer gave no usable reply, so no page was written")
     pages = directory / "pages"
-    earlier, quiet = carry.split_quiet(carry.load(pages), now.astimezone(tz))
+    loaded, unread = carry.load(pages)
+    earlier, quiet = carry.split_quiet(loaded, now.astimezone(tz))
     merged = items.merge(noted.notes, writer)
     carry.join(merged.items, earlier, writer)
     unsettled = items.find_settled(merged.items, noted.notes, writer)
@@ -88,7 +89,7 @@ def make(
         items=merged.items,
         groups=groups,
         gaps=gaps(events, start, end),
-        problems=[*facts.problems, *problems, *_problems(noted.failed, merged, unsettled)],
+        problems=[*facts.problems, *problems, *unread, *_problems(noted.failed, merged, unsettled)],
         cut=len(noted.cut),
         minor=merged.minor,
         quiet=quiet,
