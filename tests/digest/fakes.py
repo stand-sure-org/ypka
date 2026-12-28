@@ -33,7 +33,9 @@ class FakeModel:
                 ("notes", "outcomes"),
                 ("merge", "Merge notes"),
                 ("settled", "was open earlier"),
+                ("over", "An open item and one later note"),
                 ("check", "Judge whether"),
+                ("same", "same piece of work"),
             )
             if word in system
         )
@@ -65,4 +67,6 @@ DEFAULTS = {
     "merge": keep_all,
     "settled": {"settled_by": 0},
     "check": {"verdict": "supported"},
+    "same": {"same_as": 0},
+    "over": {"over": "no"},
 }

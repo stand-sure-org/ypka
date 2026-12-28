@@ -46,6 +46,8 @@ class Digest:
     """What failed, in plain words."""
     cut: int = 0
     minor: int = 0
+    quiet: Sequence[Item] = ()
+    """Pending items from earlier pages that this one lists for the last time."""
 
     def numbered(self) -> list[tuple[str, Item]]:
         """In page order, each with the id that marks it on this page."""
@@ -89,13 +91,26 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
         rows = [(n, i) for n, i in numbered if i.kind == kind]
         if not rows:
             out.append(f"<p>{NONE}</p>")
-        for project in dict.fromkeys(i.project for _, i in rows):
-            out.append(f"<h3>{escape(project)}</h3><ul>")
-            out += [_row(n, i) for n, i in rows if i.project == project]
-            out.append("</ul>")
+        out += _by_project([(n, i) for n, i in rows if not i.carried])
+        if earlier := [(n, i) for n, i in rows if i.carried]:
+            out.append("<p><strong>From earlier pages</strong></p>")
+            out += _by_project(earlier)
+    if d.quiet:
+        out.append("<h2>Gone quiet</h2><p>Pending, but with no sign for a week. Not repeated.</p>")
+        rows = "".join(f"<li>{escape(i.project)}: {_text(i)}</li>" for i in d.quiet)
+        out.append(f"<ul>{rows}</ul>")
     out += _coverage(d, tz)
     out.append("</body></html>\n")
     return "\n".join(out)
+
+
+def _by_project(rows: Sequence[tuple[str, Item]]) -> list[str]:
+    out = []
+    for project in dict.fromkeys(i.project for _, i in rows):
+        out.append(f"<h3>{escape(project)}</h3><ul>")
+        out += [_row(n, i) for n, i in rows if i.project == project]
+        out.append("</ul>")
+    return out
 
 
 def _row(number: str, i: Item) -> str:
@@ -107,7 +122,13 @@ def _row(number: str, i: Item) -> str:
     elif i.verdict != "supported":
         doubt += ' <span class="doubt">⚠︎ check this</span>'
     if s := i.settled_by:
-        doubt += f' <span class="doubt">maybe settled at {s.hour[-2:]}:00: {escape(s.text)}</span>'
+        sure = "probably settled, not repeated;" if i.over else "maybe settled"
+        doubt += f' <span class="doubt">{sure} at {s.hour[-2:]}:00: {escape(s.text)}</span>'
+    if i.since:
+        doubt += f" <small>(since {escape(i.since)}:00)</small>"
+    if i.was:
+        words = "; ".join(f"“{escape(w)}”" for w in i.was)
+        doubt += f" <small>Earlier: {words}</small>"
     return f'<li id="{number}">{_text(i)} <small>{number}</small>{doubt}</li>'
 
 

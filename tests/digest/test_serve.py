@@ -117,6 +117,15 @@ async def test_an_empty_answer_is_never_a_misspelt_project(tmp_path):
     assert (await read(tmp_path, project="alpha", kind="open"))["items"] == []
 
 
+async def test_an_item_from_an_earlier_page_says_so(tmp_path):
+    old = item(kind="open", since="2025-12-30 09", carried=True, was=["Other words"])
+    write(tmp_path, "2026-01-01-060000", old, gone_quiet=["Forgotten"])
+    doc = await read(tmp_path)
+    [row] = doc["items"]
+    assert (row["since"], row["seen_today"]) == ("2025-12-30 09", False)
+    assert (row["earlier_words"], doc["gone_quiet"]) == (["Other words"], ["Forgotten"])
+
+
 async def test_hours_with_nothing_captured_are_told(tmp_path):
     write(tmp_path, "2026-01-01-060000", item(), gaps=[[0, 7_200_000]])
     [problem] = (await read(tmp_path))["problems"]

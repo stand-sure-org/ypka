@@ -1,8 +1,8 @@
 # Decision: stand-up digest
 
-**Version:** 0.4 (S3 accepted)
+**Version:** 0.5 (carry-over, attention, agent)
 **Date:** 2026-12-28
-**Changes:** v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
+**Changes:** v0.5: D14 to D16. v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
 
 ## Use case
 The owner runs many coding agents. They will hold a stand-up of their own (agents only; part of the
@@ -30,6 +30,9 @@ answers three questions:
 | D11 | **That agent only prepares work.** The owner approves anything that leaves the Mac or changes something. | Proposed |
 | D12 | **A pull request awaits the owner when it is open and not a draft**, in a repository the owner listed, and its author is not on the owner's ignore list. GitHub's own "review requested" is not used: the owner's agents do not set it, so that list was empty when checked on 2026-12-28. | Owner, 2026-12-28, on the first page that used it |
 | D13 | **Dependabot's pull requests do not wait for the owner.** An agent should handle them eventually; that is a design of its own. | Owner, 2026-12-28 |
+| D14 | **Pending work stays on the pages until something settles it**, and is never dropped without a word. | Proposed, 2026-12-28 |
+| D15 | **The page also names what needs attention on GitHub:** failing checks on the main branch, secret alerts, and serious Dependabot and code scanning alerts. Not issues yet, and not discussions. | Owner, 2026-12-28 |
+| D16 | **The first agent is a small one of ypka's own**, on a local Ollama model that Claude picks. | Owner, 2026-12-28 |
 
 **The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from. The first page with GitHub's facts, later that day, was correct and complete.
 

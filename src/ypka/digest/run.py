@@ -11,7 +11,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
-from ypka.digest import items, notes
+from ypka.digest import carry, items, notes
 from ypka.digest.facts import Facts, GitHubFacts
 from ypka.digest.group import Group, gaps, group
 from ypka.digest.model import Model
@@ -55,18 +55,24 @@ def make(
     noted = notes.write(groups, writer, projects, tz)
     if len(noted.failed) == len(groups):
         raise NothingRead("the writer gave no usable reply, so no page was written")
+    pages = directory / "pages"
+    earlier, quiet = carry.split_quiet(carry.load(pages), now.astimezone(tz))
     merged = items.merge(noted.notes, writer)
+    carry.join(merged.items, earlier, writer)
     unsettled = items.find_settled(merged.items, noted.notes, writer)
+    items.confirm(merged.items, writer)
     items.check(merged.items, groups, checker, tz)
     # After the check: the checker judges what the screen showed, and GitHub has the last word.
     facts = Facts()
     if github:
-        facts = github.facts(items.wanted(merged.items, groups, github.repositories))
+        asked = items.wanted(merged.items, groups, github.repositories)
+        asked += carry.wanted(merged.items, github.repositories)
+        facts = github.facts(list(dict.fromkeys(asked)))
     items.add_names(merged.items, groups, projects, facts.known)
+    carry.refresh(merged.items, facts.known, projects)
     items.settle(merged.items)
     items.add_awaiting(merged.items, facts.awaiting, projects)
 
-    pages = directory / "pages"
     private_dir(pages)
     start = _last_end(pages)
     if start is None:
@@ -85,6 +91,7 @@ def make(
         problems=[*facts.problems, *problems, *_problems(noted.failed, merged, unsettled)],
         cut=len(noted.cut),
         minor=merged.minor,
+        quiet=quiet,
     )
     path = pages / f"{digest.made:%Y-%m-%d-%H%M%S}.html"
     _write({path: render(digest, tz), path.with_suffix(".json"): _record(digest)})
@@ -105,7 +112,9 @@ def _problems(failed: Sequence[Group], merged: items.Merged, unsettled: int) -> 
         out.append(f"Notes could not be merged, so a thing may be listed twice: {names}.")
     if unsettled:
         out.append(f"{unsettled} open item(s) could not be compared with later notes.")
-    if unchecked := sum(i.verdict is None and not i.from_github for i in merged.items):
+    if unchecked := sum(
+        i.verdict is None and not (i.from_github or i.carried) for i in merged.items
+    ):
         out.append(f"{unchecked} item(s) could not be checked.")
     return out
 
@@ -121,7 +130,12 @@ def _record(d: Digest) -> str:
             "text": i.text,
             "verdict": i.verdict,
             "maybe_settled_by": i.settled_by.text if i.settled_by else None,
+            "probably_settled": i.over,
+            "maybe_settled_at": i.settled_by.hour if i.settled_by else None,
             "from_github": i.from_github,
+            "since": i.since,
+            "carried": i.carried,
+            "was": i.was,
             "refs": [
                 {"number": n, "repo": r.repo, "title": r.title, "url": r.url, "state": r.state}
                 for n, r in i.refs.items()
@@ -134,6 +148,7 @@ def _record(d: Digest) -> str:
         "end_ms": d.end_ms,
         "problems": list(d.problems),
         "gaps": d.gaps,
+        "gone_quiet": [i.text for i in d.quiet],
         "items": rows,
     }
     return json.dumps(doc, ensure_ascii=False, indent=1)
