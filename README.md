@@ -24,7 +24,12 @@ projects = ["my-project", "another"]
 # Optional: ask GitHub for names and states, and for open pull requests that await you
 # repositories = ["my-org/my-project"]
 # ignore_authors = ["dependabot[bot]"]
+
+# Optional: let an agent read the pages. Only for an agent whose model runs on this computer
+# agents = "local"
 ```
+
+An agent then starts `ypka digest serve`, an MCP server on stdin and stdout that can only read.
 
 **github**: says what GitHub knows about pull requests and issues, over MCP (`python -m ypka.github`). It only
 reads. Give it a [fine-grained token](https://github.com/settings/personal-access-tokens) of its own, with

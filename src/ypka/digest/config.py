@@ -22,6 +22,9 @@ class Config:
     """``owner/name``, each listed by the owner. GitHub is asked about these and no others."""
     ignore_authors: tuple[str, ...] = ()
     """Whose pull requests do not wait for the owner, such as a bot's."""
+    agents: str = ""
+    """``local`` lets an agent read the pages. The owner promises that its model is local: this
+    program cannot tell (DECISION Q6)."""
 
 
 def load(directory: Path) -> Config:

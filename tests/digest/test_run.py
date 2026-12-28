@@ -135,6 +135,8 @@ def test_problems_from_collecting_are_on_the_page(store, tmp_path):
     add(store, ev(1))
     result = make(store, tmp_path, problems=["3 memos could not be saved"])
     assert "3 memos could not be saved" in result.path.read_text()
+    doc = json.loads(result.path.with_suffix(".json").read_text())
+    assert doc["problems"] == ["3 memos could not be saved"]  # an agent must see them too
 
 
 def test_pages_go_after_thirty_days(store, tmp_path):

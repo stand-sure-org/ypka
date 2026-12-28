@@ -54,37 +54,59 @@ class GitHubModule:
     def facts(self, wanted: Sequence[Key]) -> Facts:
         out = Facts()
         try:
-            asyncio.run(self._ask(out, wanted[:MOST], len(wanted) - MOST))
+            asyncio.run(self._ask(out, wanted))
         except Exception as exc:  # another process: anything may come back
-            out.problems.append(
-                f"GitHub could not be read ({_reason(exc)}). Some of what is merged, or awaits "
-                "your review, is only as the screen showed it."
-            )
+            out.problems.append(_unread(exc))
         return out
 
-    async def _ask(self, out: Facts, wanted: Sequence[Key], over: int) -> None:
-        """Fills ``out`` as it goes, so a late failure keeps what was already answered."""
+    async def _ask(self, out: Facts, wanted: Sequence[Key]) -> None:
+        """Fills ``out`` as it goes. The two questions stand apart: one may fail alone."""
         server = StdioServerParameters(
             command=self._command[0], args=list(self._command[1:]), env=self.env
         )
         async with asyncio.timeout(TIMEOUT_S), Client(server) as client:
-            if wanted:
-                refs = [{"repo": repo, "number": n} for repo, n in wanted]
-                rows = (await _call(client, "look_up", {"refs": refs}))["items"]
-                found = {(r["repo"], r["number"]): _ref(r) for r in rows if r["state"] != "unknown"}
-                out.known = {key: found[key] for key in wanted if key in found}
-            asked = {"repos": list(self.repositories), "ignore_authors": self._ignore}
-            waiting = await _call(client, "awaiting_review", asked)
-        out.awaiting = [_ref(r) for r in waiting["pulls"]]
-        if missing := len(wanted) - len(out.known) + max(0, over):
+            for question in (self._known(client, wanted, out), self._awaiting(client, out)):
+                try:
+                    await question
+                except _Failed as exc:
+                    if (problem := _unread(exc)) not in out.problems:
+                        out.problems.append(problem)
+
+    async def _known(self, client: Client, wanted: Sequence[Key], out: Facts) -> None:
+        if not wanted:
+            return
+        refs = [{"repo": repo, "number": n} for repo, n in wanted[:MOST]]
+        rows = (await _call(client, "look_up", {"refs": refs}))["items"]
+        found = {(r["repo"], r["number"]): _ref(r) for r in rows if r["state"] != "unknown"}
+        out.known = {key: found[key] for key in wanted if key in found}
+        if missing := len(wanted) - len(out.known):
+            why = _reasons([r["why"] for r in rows if r["state"] == "unknown"])
             out.problems.append(
-                f"GitHub gave no answer about {missing} pull request(s) or issue(s)."
+                f"GitHub gave no answer about {missing} pull request(s) or issue(s){why}."
             )
-        if unread := len(waiting["unread"]):
+
+    async def _awaiting(self, client: Client, out: Facts) -> None:
+        asked = {"repos": list(self.repositories), "ignore_authors": self._ignore}
+        reply = await _call(client, "awaiting_review", asked)
+        out.awaiting = [_ref(r) for r in reply["pulls"]]
+        if unread := reply["unread"]:
             out.problems.append(
-                f"{unread} of {len(self.repositories)} repositories could not be read on GitHub, "
-                "so what awaits your review there is missing."
+                f"{len(unread)} of {len(self.repositories)} repositories could not be read on "
+                f"GitHub{_reasons(list(unread.values()))}, so what awaits your review there is "
+                "missing."
             )
+
+
+def _unread(exc: BaseException) -> str:
+    return (
+        f"GitHub could not be read ({_reason(exc)}). Some of what is merged, or awaits your "
+        "review, is only as the screen showed it."
+    )
+
+
+def _reasons(whys: Sequence[str]) -> str:
+    known = "; ".join(sorted({w for w in whys if w}))
+    return f" ({known})" if known else ""
 
 
 def _reason(exc: BaseException) -> str:
@@ -97,7 +119,8 @@ def _reason(exc: BaseException) -> str:
 async def _call(client: Client, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     reply = await client.call_tool(tool, arguments)
     if reply.is_error or reply.structured_content is None:
-        raise _Failed(" ".join(getattr(c, "text", "") for c in reply.content)[:200] or "no reply")
+        said = " ".join(getattr(c, "text", "") for c in reply.content)
+        raise _Failed(said.removeprefix(f"Error executing tool {tool}: ")[:200] or "no reply")
     return reply.structured_content
 
 

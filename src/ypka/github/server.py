@@ -24,7 +24,7 @@ class Found(TypedDict):
 
 class Waiting(TypedDict):
     pulls: list[Fact]
-    unread: list[str]
+    unread: dict[str, str]
 
 
 Refs = Annotated[list[RefIn], Field(max_length=200)]
@@ -42,19 +42,20 @@ def build(github: GitHub) -> MCPServer:
     @server.tool(annotations=READS)
     def look_up(refs: Refs) -> Found:
         """Title and state (open, draft, merged, closed) of pull requests and issues, each named
-        by repo ("owner/name") and number. "unknown" means GitHub gave no answer."""
+        by repo ("owner/name") and number. "unknown" means GitHub gave no answer, and
+        "why" says what happened."""
         try:
             return Found(items=github.look_up([(r["repo"], r["number"]) for r in refs]))
-        except (SignIn, ValueError) as exc:
+        except SignIn as exc:
             raise ToolError(str(exc)) from None
 
     @server.tool(annotations=READS)
     def awaiting_review(repos: Repos, ignore_authors: list[str] | None = None) -> Waiting:
         """Open pull requests that are not drafts, in the given repositories ("owner/name").
-        "unread" lists the repositories that could not be read."""
+        "unread" says why, for each repository that could not be read."""
         try:
             pulls, unread = github.awaiting_review(repos, ignore_authors or [])
-        except (SignIn, ValueError) as exc:
+        except SignIn as exc:
             raise ToolError(str(exc)) from None
         return Waiting(pulls=pulls, unread=unread)
 

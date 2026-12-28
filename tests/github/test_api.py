@@ -69,9 +69,17 @@ def test_an_owner_can_have_a_token_of_its_own(hub):
     [("acme", 1), ("acme/../x", 1), ("acme/..", 1), ("acme/b?x=1", 1), ("a/b", 0), ("a/b", 2**31)],
 )
 def test_a_name_that_is_not_a_repository_is_never_sent(hub, ref):
-    with pytest.raises(ValueError, match="not a"):
-        api(hub).look_up([ref])
-    assert hub.asked == []
+    [bad, good] = api(hub).look_up([ref, ("acme/beta", 6)])  # and it does not spoil the rest
+    assert (bad["state"], "not a" in bad["why"]) == ("unknown", True)
+    assert good["why"] == "not found, or the token may not see it"
+    assert hub.paths() == ["/repos/acme/beta/issues/6"]
+
+
+def test_a_refusal_is_told_from_a_missing_page(hub):
+    hub.pulls("acme/beta", status=403)
+    _, unread = api(hub).awaiting_review(["acme/beta", "acme/../x"], [])
+    assert "permission" in unread["acme/beta"]
+    assert "not a repository" in unread["acme/../x"]
 
 
 def test_what_awaits_review(hub):
@@ -79,14 +87,14 @@ def test_what_awaits_review(hub):
     hub.pulls("acme/gone", status=404)
     pulls, unread = api(hub).awaiting_review(["acme/beta", "acme/gone"], ["robot[bot]"])
     assert [(p["repo"], p["number"], p["state"]) for p in pulls] == [("acme/beta", 1, "open")]
-    assert unread == ["acme/gone"]
+    assert list(unread) == ["acme/gone"]
 
 
 def test_a_long_list_is_read_to_its_end(hub):
     hub.pulls("acme/beta", *(pull(n) for n in range(1, 101)))
     hub.pulls("acme/beta", pull(101), page=2)
     pulls, unread = api(hub).awaiting_review(["acme/beta"], [])
-    assert (len(pulls), unread) == (101, [])
+    assert (len(pulls), unread) == (101, {})
 
 
 def test_it_only_reads(hub):

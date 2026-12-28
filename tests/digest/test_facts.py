@@ -21,7 +21,8 @@ def test_names_states_and_what_awaits_review(hub):
     assert (ref.title, ref.state, ref.repo) == ("Fix it", "merged", "acme/beta")
     assert [r.title for r in facts.awaiting] == ["Next"]
     assert ("acme/beta", 9) not in facts.known
-    assert facts.problems == ["GitHub gave no answer about 1 pull request(s) or issue(s)."]
+    [problem] = facts.problems
+    assert "no answer about 1 pull request(s) or issue(s) (not found" in problem
 
 
 def test_nothing_to_look_up_still_asks_what_waits(hub):
@@ -54,3 +55,11 @@ def test_a_late_failure_keeps_what_was_answered(hub):
     facts = module(hub.base).facts([("acme/beta", 6)])
     assert ("acme/beta", 6) in facts.known
     assert "refused" in facts.problems[0]
+
+
+def test_an_early_failure_does_not_stop_the_other_question(hub):
+    hub.issue("acme/beta", 6, status=401)
+    hub.pulls("acme/beta", pull(7))
+    facts = module(hub.base).facts([("acme/beta", 6)])
+    assert len(facts.awaiting) == 1
+    assert len(facts.problems) == 1

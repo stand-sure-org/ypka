@@ -1,8 +1,8 @@
 # Decision: stand-up digest
 
-**Version:** 0.3 (after the first real page)
+**Version:** 0.4 (S3 accepted)
 **Date:** 2026-12-28
-**Changes:** v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
+**Changes:** v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
 
 ## Use case
 The owner runs many coding agents. They will hold a stand-up of their own (agents only; part of the
@@ -28,9 +28,10 @@ answers three questions:
 | D9 | **The review pass is marked in a UI.** | Owner, 2026-12-27 |
 | D10 | **The next reader is a local agent.** So the order is S3 (GitHub), then the read-only MCP part of S5, then S4 (UI). | Owner, 2026-12-28 |
 | D11 | **That agent only prepares work.** The owner approves anything that leaves the Mac or changes something. | Proposed |
-| D12 | **A pull request awaits the owner when it is open and not a draft**, in a repository the owner listed, and its author is not on the owner's ignore list. GitHub's own "review requested" is not used: the owner's agents do not set it, so that list was empty when checked on 2026-12-28. | Proposed |
+| D12 | **A pull request awaits the owner when it is open and not a draft**, in a repository the owner listed, and its author is not on the owner's ignore list. GitHub's own "review requested" is not used: the owner's agents do not set it, so that list was empty when checked on 2026-12-28. | Owner, 2026-12-28, on the first page that used it |
+| D13 | **Dependabot's pull requests do not wait for the owner.** An agent should handle them eventually; that is a design of its own. | Owner, 2026-12-28 |
 
-**The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from.
+**The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from. The first page with GitHub's facts, the next day, was correct and complete.
 
 ## Alternatives
 - **Ask the agents only.** That is the stand-up itself. It cannot show what an agent left out.

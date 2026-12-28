@@ -31,10 +31,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("collect", help="save the memos SeeSaw has waiting for ypka")
     commands.add_parser("page", help="write a page from what is saved")
     commands.add_parser("status", help="what is saved for the next page")
+    commands.add_parser("serve", help="let a local agent read the pages, over MCP on stdin")
     args = parser.parse_args(argv)
     directory = default_dir()
     if args.command == "status":
         return _status(directory)
+    if args.command == "serve":
+        return _serve(directory)
     try:
         with locked(directory):
             return _run(directory, collect=args.command != "page", page=args.command != "collect")
@@ -112,6 +115,21 @@ async def _collect(directory: Path, url: str, password: str) -> tuple[Counter[st
             return await seesaw.drain(sub, kv, store.save), expired
     finally:
         store.close()
+
+
+def _serve(directory: Path) -> int:
+    """Only when the owner has said so. stdout belongs to the protocol."""
+    try:
+        allowed = config.load(directory).agents == "local"
+    except ValueError as exc:
+        return _fail(str(exc), 2)
+    if not allowed:
+        need = 'agents = "local"'
+        return _fail(f"no agent may read the pages unless config.toml says {need}", 2)
+    from ypka.digest.serve import build
+
+    build(directory).run("stdio")
+    return 0
 
 
 def _status(directory: Path) -> int:
