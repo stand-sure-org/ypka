@@ -100,7 +100,9 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
 
 def _row(number: str, i: Item) -> str:
     doubt = ""
-    if i.verdict is None:
+    if i.from_github:
+        pass
+    elif i.verdict is None:
         doubt += ' <span class="doubt">⚠︎ not checked</span>'
     elif i.verdict != "supported":
         doubt += ' <span class="doubt">⚠︎ check this</span>'
@@ -120,6 +122,7 @@ def _text(i: Item) -> str:
             continue
         named.add(num)
         link = f'<a href="{escape(ref.url)}">{escape(ref.repo)} #{num}</a>'
+        link += f", {escape(ref.state)}" if ref.state else ""
         out += [escape(i.text[at : m.start()]), f"“{escape(ref.title)}” ({link})"]
         at = m.end()
     return "".join([*out, escape(i.text[at:])])

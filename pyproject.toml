@@ -6,7 +6,10 @@ readme = "README.md"
 requires-python = ">=3.13"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["nats-py>=2.17,<3"]
+dependencies = [
+    "mcp>=2.4,<3",
+    "nats-py>=2.17,<3",
+]
 
 [project.scripts]
 ypka = "ypka.cli:main"

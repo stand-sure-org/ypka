@@ -16,6 +16,7 @@ from pathlib import Path
 from nats.errors import Error as NatsError
 
 from ypka.digest import config, run, seesaw
+from ypka.digest.facts import GitHubModule
 from ypka.digest.group import group
 from ypka.digest.model import ModelDown, Ollama
 from ypka.digest.store import Busy, Store, default_dir, locked
@@ -78,6 +79,9 @@ def _run(directory: Path, *, collect: bool, page: bool) -> int:
     for model in models:  # after collecting: SeeSaw's copy expires whether a model is up or not
         model.verify()
     print("writing the page; this takes some minutes", flush=True)
+    github = None
+    if settings.repositories:
+        github = GitHubModule(settings.repositories, settings.ignore_authors, os.environ)
     store = Store(directory)
     try:
         result = run.make(
@@ -87,6 +91,7 @@ def _run(directory: Path, *, collect: bool, page: bool) -> int:
             *models,
             now=datetime.now().astimezone(),
             problems=problems,
+            github=github,
         )
     finally:
         store.close()

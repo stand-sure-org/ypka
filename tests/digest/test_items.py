@@ -5,6 +5,7 @@ import pytest
 from tests.digest.fakes import FakeModel, ev
 from ypka.digest import items
 from ypka.digest.group import group
+from ypka.digest.items import Ref
 from ypka.digest.model import ModelDown
 from ypka.digest.notes import Note
 
@@ -166,3 +167,117 @@ def test_two_repositories_with_the_number_leave_it_bare():
 def test_the_name_is_not_said_twice():
     item = named("Merged #61: Fix the padding of the table", ev(1, PR61, url=URL61))
     assert item.text == "Merged #61"
+
+
+# GitHub ----------------------------------------------------------------------------------------
+
+BETA = "acme/beta"
+
+
+def asked(text, *events, repositories=(BETA,), project="alpha"):
+    groups = group(list(events), UTC)
+    [item] = items.merge([n(1, text, project=project)], FakeModel()).items
+    return items.wanted([item], groups, repositories)
+
+
+@pytest.mark.parametrize(
+    "line", ["beta PR #61 is merged", "acme/beta#61 is merged", f"see {URL61}"]
+)
+def test_github_is_asked_about_a_number_its_source_ties_to_a_listed_repository(line):
+    assert asked("Merged #61", ev(1, "terminal", line)) == [(BETA, 61)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "https://github.com/private-words/beta/pull/61",
+        "private-words/beta#61 is merged",
+        "https://github.com/acme/private-words/pull/61",
+        "merged #61 just now",
+        "beta#6 and beta#610",
+    ],
+)
+def test_nothing_else_on_the_screen_is_asked_about(line):
+    assert asked("Merged #61", ev(1, "terminal", line), project="beta") == []
+
+
+def test_a_number_github_never_gives_is_not_asked_about():
+    big = 2**31
+    assert asked(f"Merged #0 and #{big}", ev(1, "terminal", f"beta#0 is in, beta#{big} too")) == []
+
+
+def test_github_s_title_and_state_replace_the_window_s():
+    groups = group([ev(1, PR61, url=URL61)], UTC)
+    [item] = items.merge([n(1, "Merged PR #61")], FakeModel()).items
+    items.add_names([item], groups, ["beta"], {(BETA, 61): Ref(BETA, "Renamed", URL61, "merged")})
+    assert item.refs[61] == Ref("beta", "Renamed", URL61, "merged")
+
+
+def test_the_same_name_under_another_owner_is_another_repository():
+    title = "Something else altogether · Pull Request #61 · other/beta"
+    groups = group([ev(1, title, url="https://github.com/other/beta/pull/61")], UTC)
+    [item] = items.merge([n(1, "Merged PR #61")], FakeModel()).items
+    items.add_names([item], groups, ["beta"], {(BETA, 61): Ref(BETA, "Wrong one", URL61, "merged")})
+    assert item.refs[61].title == "Something else altogether"
+
+
+def pending(text, *states, kind="waiting on you"):
+    refs = {61 + k: Ref("beta", "T", "u", s) for k, s in enumerate(states)}
+    item = items.Item("beta", kind, text, "h", [1], refs=refs)
+    items.settle([item])
+    return item.kind
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Merge #61",
+        "Review and merge PR #61.",
+        "Approve the pull request #61",
+        "PR #61 is waiting for your review",
+        "PR #61 needs approval",
+        "#61 is ready to merge",
+        "PR #61 awaiting review",
+        "PR #61 needs your final approval",
+    ],
+)
+@pytest.mark.parametrize("kind", ["waiting on you", "open"])
+def test_a_merged_pull_request_does_not_wait_for_its_merge(text, kind):
+    assert pending(text, "merged", kind=kind) == "done"
+    assert pending(text, "closed", kind=kind) == "done"
+    for state in ("open", "draft", ""):
+        assert pending(text, state, kind=kind) == kind
+
+
+def test_the_rest_of_an_item_is_not_lost_with_its_merge():
+    assert pending("Merge #61 and restart the gate", "merged") == "open"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Restart the gate after PR #61",
+        "Approve the install of #61",
+        "Answer issue #61",
+        "PR #61 needs a rebase before the merge",
+    ],
+)
+def test_work_that_only_names_a_merged_pull_request_still_waits(text):
+    assert pending(text, "merged") == "waiting on you"
+
+
+def test_every_pull_request_must_be_finished():
+    assert pending("Merge #61 and #62", "merged", "open") == "waiting on you"
+    assert pending("Merge #61 and #62", "merged") == "waiting on you"  # #62 is not named
+    assert pending("Merge #61 and #62", "merged", "merged") == "done"
+
+
+def test_what_awaits_review_is_added_once():
+    named = items.Item("beta", "waiting on you", "Merge #61", "h", [1])
+    named.refs[61] = Ref("beta", "T", URL61, "open")
+    rows = [named]
+    url = "https://github.com/acme/elsewhere/pull/7"
+    waits = [Ref(BETA, "T", URL61, "open", 61), Ref("acme/elsewhere", "U", url, "open", 7)]
+    items.add_awaiting(rows, waits, ["beta"])
+    assert [(i.project, i.text, i.from_github) for i in rows[1:]] == [("other", "Review #7", True)]
+    assert rows[1].refs[7].repo == "elsewhere"

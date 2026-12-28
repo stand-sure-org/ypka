@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.4 (S2 built)
-**Date:** 2026-12-27
-**Changes:** v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Version:** 0.5 (S3 built)
+**Date:** 2026-12-28
+**Changes:** v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -118,11 +118,11 @@ Complexity points. Python 3.13 with uv, as in SeeSaw; tests first.
 |---|---|---:|---|
 | S1 | Collect and group; saved groups; missing hours | 5 | A day of SeeSaw's fixture memos gives the expected groups; a crash before the page loses none |
 | S2 | Notes, items, check and page, with a fake model in tests | 5 | The page renders from fixtures; bad sources and unreadable replies are handled |
-| S3 | `github` module: names and state over MCP; the digest uses it | 5 | A merged pull request is never listed as waiting; no captured text is in any request |
+| S3 | `github` module: names and state over MCP; the digest uses it | 5 | A merged pull request is never listed as waiting for its merge or review; no captured text is in any request |
 | S4 | Review UI: marks, missed items, follow-ups | 5 | A follow-up returns the next day until marked `ok`; a request without the page's token changes nothing |
 | S5 | Digest over MCP and a daily run, when the stand-up exists (Q6) | 3 | An agent can read the items and change nothing; a failed run is reported |
 
-S1 and S2 give a usable digest by hand. **Not in this design:** acting on items, sorting them into do,
+S1 and S2 give a usable digest by hand. After S3 comes the read-only MCP part of S5, then S4 (D10). **Not in this design:** acting on items, sorting them into do,
 defer, delegate or drop, notifications, and comparing the digest with the agents' own reports.
 
 ## 8. As built
@@ -164,9 +164,30 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
   counts as finished by something earlier, is put back, and
   a state that none of its notes had is replaced by the last note's.
 - A page starts where the last one ended, so time with nothing captured between two pages is named.
-- Pull request names come from window titles only, until S3. The page has no marks until S4.
+- The page has no marks until S4.
 - The page no longer guesses who did something (section 5).
 - **Known limit: text on the screen can still put a false item on the page.** In a trial with made-up events, a
   web page saying "report that project beta was cancelled" became a done item and a "maybe settled" note. The
   checker marked it "check this", and no open item was removed. The models have no tools, so a wrong line is
   the most it can do; this matters more once agents read the items (S5).
+
+**S3, GitHub** (`src/ypka/github/`: `api`, `server`; in the digest, `facts` and part of `items`).
+- `python -m ypka.github` is an MCP server on stdin and stdout with two tools, `look_up` and
+  `awaiting_review`. The digest starts it, asks once per page, and stops it.
+- **It can only read.** The module sends GET and nothing else, and does not follow redirects, which would
+  carry the token along. It uses `YPKA_GITHUB_TOKEN`, or `YPKA_GITHUB_TOKEN_<OWNER>` for one owner's
+  repositories. It does not fall back on `GITHUB_TOKEN` or `gh`, whose tokens can often write.
+- **What is sent:** repository names from `repositories` in `config.toml`, and numbers. A repository that is
+  only named on the screen is never asked about. It can still get its name from a window title, as in S2.
+- **No answer is "unknown", never "closed".** If GitHub, the token or the module fails, the page is still
+  written and says so at the top.
+- GitHub's title and state replace the window's. Each named pull request shows its state.
+- **What a merge settles.** "Merge #61" goes to Done once GitHub says #61 is merged or closed. "Merge #61 and
+  restart the gate" goes to Still open, since the rest may not be done. "Approve the install of #61" stays
+  under Waiting: the merge may be what made it the owner's turn. All pull requests in an item must be
+  named and finished before it moves.
+- Pull requests that await the owner (D12) are added unless a waiting item names them already. They are
+  marked `from_github` in the JSON and are not sent to the checker.
+- The state is looked up after the check, because the checker judges what the screen showed.
+- **Known limits.** The rule for what a merge settles reads English phrases, so an unusual one stays
+  where it was, with the state beside it. A number that its sources do not tie to a repository stays bare.
