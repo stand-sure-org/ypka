@@ -150,13 +150,19 @@ def test_pages_go_after_thirty_days(store, tmp_path):
 class FakeGitHub:
     repositories = ("acme/alpha",)
 
-    def __init__(self, facts):
+    def __init__(self, facts, pulls=None):
         self.reply = facts
         self.wanted = None
+        self.read = pulls or {}
+        self.waiting = None
 
     def facts(self, wanted):
         self.wanted = list(wanted)
         return self.reply
+
+    def pulls(self, wanted):
+        self.waiting = list(wanted)
+        return self.read, ["1 has no brief"] if len(self.read) < len(self.waiting) else []
 
 
 def test_github_has_the_last_word(store, tmp_path):
@@ -181,3 +187,41 @@ def test_github_has_the_last_word(store, tmp_path):
     assert "alpha #5</a>, merged" in html
     assert "not checked" not in html
     assert "could not be checked" not in html
+
+
+@pytest.fixture
+def nine():
+    """Pull request 9 waits by GitHub's account, and can be read."""
+    url = "https://github.com/acme/alpha/pull/9"
+    facts = Facts(awaiting=[Ref("acme/alpha", "Print it", url, "open", 9)])
+    file = {"path": "a.py", "status": "modified", "patch": "+private code", "shown": True}
+    pull = {"repo": "acme/alpha", "number": 9, "title": "Print it", "body": "", "head": "c0ffee"}
+    pull |= {"state": "open", "files": [file], "checks": "failed", "failed": ["CI"]}
+    pull |= {"review": "none", "remarks": [], "missing": {}}
+    return FakeGitHub(facts, {("acme/alpha", 9): pull})
+
+
+def test_a_waiting_pull_request_has_a_brief(store, tmp_path, nine):
+    add(store, ev(1))
+    checker = FakeModel(brief={"changes": "It prints."})
+    path = make(store, tmp_path, github=nine, checker=checker).path
+    assert nine.waiting == [("acme/alpha", 9)]
+    doc = path.with_suffix(".json").read_text()
+    [ref] = json.loads(doc)["items"][0]["refs"]
+    assert (ref["brief"]["changes"], ref["brief"]["failed"]) == ("It prints.", ["CI"])
+    assert "It prints." in path.read_text()
+    assert "private code" not in doc + path.read_text()
+
+
+def test_one_that_could_not_be_read_is_a_problem(store, tmp_path, nine):
+    nine.read = {}
+    add(store, ev(1))
+    assert "1 has no brief" in make(store, tmp_path, github=nine).path.read_text()
+
+
+def test_a_model_that_goes_down_at_the_briefs_does_not_cost_the_page(store, tmp_path, nine):
+    add(store, ev(1))
+    checker = FakeModel(brief=ModelDown("gone"))
+    html = make(store, tmp_path, github=nine, checker=checker).path.read_text()
+    assert "failed: CI" in html
+    assert store.events() == []

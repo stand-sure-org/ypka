@@ -6,17 +6,18 @@ import json
 import os
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
-from ypka.digest import attention, carry, items, notes
+from ypka.digest import attention, briefs, carry, items, notes
 from ypka.digest.facts import Facts, GitHubFacts
 from ypka.digest.group import Group, gaps, group
 from ypka.digest.model import Model
 from ypka.digest.page import Digest, render
 from ypka.digest.store import Store, private_dir
+from ypka.prep.brief import Brief, brief
 
 KEEP_PAGES_S = 30 * 86_400
 """A page outlives the captured text it came from, so it has a limit too (DECISION Q4)."""
@@ -77,6 +78,14 @@ def make(
     if facts.attention:
         facts.attention.before = attention.seen(pages)
 
+    written: dict[str, Brief] = {}
+    if github and (waiting := briefs.waiting(merged.items, github.repositories)):
+        read, unread_pulls = github.pulls(list(dict.fromkeys(waiting.values())))
+        facts.problems += unread_pulls
+        # The checker's model, since it was as good as any at this and the fastest.
+        by_key = {key: brief(pull, checker) for key, pull in read.items()}
+        written = {url: by_key[key] for url, key in waiting.items() if key in by_key}
+
     private_dir(pages)
     start = _last_end(pages)
     if start is None:
@@ -97,6 +106,7 @@ def make(
         minor=merged.minor,
         quiet=quiet,
         attention=facts.attention,
+        briefs=written,
     )
     path = pages / f"{digest.made:%Y-%m-%d-%H%M%S}.html"
     _write({path: render(digest, tz), path.with_suffix(".json"): _record(digest)})
@@ -142,7 +152,14 @@ def _record(d: Digest) -> str:
             "carried": i.carried,
             "was": i.was,
             "refs": [
-                {"number": n, "repo": r.repo, "title": r.title, "url": r.url, "state": r.state}
+                {
+                    "number": n,
+                    "repo": r.repo,
+                    "title": r.title,
+                    "url": r.url,
+                    "state": r.state,
+                    "brief": asdict(d.briefs[r.url]) if r.url in d.briefs else None,
+                }
                 for n, r in i.refs.items()
             ],
         }

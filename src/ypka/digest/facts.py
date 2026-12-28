@@ -14,10 +14,12 @@ from mcp import Client, StdioServerParameters
 
 from ypka.digest.attention import Alert, Attention, missing
 from ypka.digest.items import Key, Ref
+from ypka.github.pull import Pull
 
 TOKEN_PREFIX = "YPKA_GITHUB_TOKEN"  # noqa: S105 - the variable's name
 TIMEOUT_S = 120.0
 MOST = 200
+MOST_PULLS = 40
 
 
 @dataclass(slots=True)
@@ -34,6 +36,10 @@ class GitHubFacts(Protocol):
 
     def facts(self, wanted: Sequence[Key]) -> Facts:
         """Never raises: without GitHub there is still a page, and it says what is missing."""
+        ...
+
+    def pulls(self, wanted: Sequence[Key]) -> tuple[dict[Key, Pull], list[str]]:
+        """Each with its changes, and in words what could not be read. Never raises either."""
         ...
 
 
@@ -64,13 +70,47 @@ class GitHubModule:
                 out.problems.append(_no_attention(exc))
         return out
 
+    def pulls(self, wanted: Sequence[Key]) -> tuple[dict[Key, Pull], list[str]]:
+        read: dict[Key, Pull] = {}
+        whys: dict[Key, str] = {}
+        if wanted:
+            try:
+                asyncio.run(self._pulls(read, whys, wanted[:MOST_PULLS]))
+            except Exception as exc:  # another process: anything may come back
+                whys |= {key: _reason(exc) for key in wanted[:MOST_PULLS] if key not in read}
+        if len(wanted) > MOST_PULLS:
+            whys |= dict.fromkeys(wanted[MOST_PULLS:], f"only the first {MOST_PULLS} are read")
+        if not whys:
+            return read, []
+        why = _reasons(list(whys.values()))
+        return read, [f"{len(whys)} waiting pull request(s) have no brief{why}."]
+
+    async def _pulls(
+        self, read: dict[Key, Pull], whys: dict[Key, str], wanted: Sequence[Key]
+    ) -> None:
+        """Fills both as it goes."""
+        async with asyncio.timeout(3 * TIMEOUT_S), Client(self._server()) as client:
+            for repo, number in wanted:
+                try:
+                    async with asyncio.timeout(TIMEOUT_S):
+                        reply = await _call(client, "read_pull", {"repo": repo, "number": number})
+                except (_Failed, TimeoutError) as exc:
+                    whys[repo, number] = _reason(exc)
+                    continue
+                if reply["pull"]:
+                    read[repo, number] = reply["pull"]
+                else:
+                    whys[repo, number] = reply["why"]
+
+    def _server(self) -> StdioServerParameters:
+        return StdioServerParameters(
+            command=self._command[0], args=list(self._command[1:]), env=self.env
+        )
+
     async def _ask(self, out: Facts, wanted: Sequence[Key]) -> None:
         """Fills ``out`` as it goes. The questions stand apart: one may fail alone, and
         the longest comes last."""
-        server = StdioServerParameters(
-            command=self._command[0], args=list(self._command[1:]), env=self.env
-        )
-        async with asyncio.timeout(3 * TIMEOUT_S), Client(server) as client:
+        async with asyncio.timeout(3 * TIMEOUT_S), Client(self._server()) as client:
             for ask, told in (
                 (lambda: self._known(client, wanted, out), _unread),
                 (lambda: self._awaiting(client, out), _unread),

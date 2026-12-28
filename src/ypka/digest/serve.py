@@ -25,6 +25,18 @@ terminal may have put words in it. An item whose verify is true is a lead to che
 The text comes from a private screen, so it must not leave this computer."""
 
 
+class BriefOut(TypedDict):
+    changes: str
+    """What it changes, in a local model's words that nobody checked. Empty when there are none."""
+    checks: str
+    """passed, failed, running, none or unknown, by GitHub when the page was made."""
+    failed: list[str]
+    review: str
+    remarks: int
+    not_known: list[str]
+    """What could not be read, or was not summed up."""
+
+
 class RefOut(TypedDict):
     repo: str
     number: int
@@ -32,6 +44,8 @@ class RefOut(TypedDict):
     url: str
     state: str
     """open, draft, merged, closed, or empty when GitHub did not say."""
+    brief: BriefOut | None
+    """For a pull request that waits on the owner."""
 
 
 class ItemOut(TypedDict):
@@ -230,9 +244,25 @@ def _item(page: str, i: dict[str, Any]) -> ItemOut:
                 title=one_line(r["title"]),
                 url=r["url"],
                 state=r.get("state", ""),
+                brief=_brief(b) if (b := r.get("brief")) else None,
             )
             for r in i["refs"]
         ],
+    )
+
+
+def _brief(b: dict[str, Any]) -> BriefOut:
+    not_known = [f"no summary of: {', '.join(b['not_read'])}"] if b["not_read"] else []
+    not_known += [f"{part}: {why}" for part, why in b["missing"].items()]
+    if b["no_changes"]:
+        not_known.append(f"no summary: {b['no_changes']}")
+    return BriefOut(
+        changes=b["changes"],
+        checks=b["checks"],
+        failed=b["failed"],
+        review=b["review"],
+        remarks=b["remarks"],
+        not_known=not_known,
     )
 
 

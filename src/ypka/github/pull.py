@@ -71,7 +71,9 @@ def read_pull(github: GitHub, repo: str, number: int) -> Read:
         except (KeyError, TypeError, AttributeError):
             why = "not an answer"
         # Remarks are read in two parts, and both can fail.
-        missing[name] = f"{missing[name]}; {why}" if missing.get(name, why) != why else why
+        if name in missing and missing[name] != why:
+            why = f"{missing[name]}; {why}"
+        missing[name] = why
         return otherwise
 
     files = part(
@@ -128,7 +130,9 @@ def _checks(github: GitHub, repo: str, head: str) -> tuple[Checks, list[str]]:
         if len(rows) < PER_PAGE:
             break
     else:
-        raise NoAnswer(f"more than {len(runs)} runs")  # one that was not read may have failed
+        # One that was not read may have failed. If the last page was just full there is none, but
+        # that is not known.
+        raise NoAnswer(f"more than {len(runs)} runs")
     last: dict[tuple[int, str], dict[str, Any]] = {}
     for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
         if run["conclusion"] not in ("skipped", "neutral"):
