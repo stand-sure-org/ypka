@@ -1,4 +1,4 @@
-"""The GitHub module over MCP, on stdin and stdout. Both tools only read."""
+"""The GitHub module over MCP, on stdin and stdout. The tools only read."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from ypka.github.api import BASE, Fact, GitHub
+from ypka.github.attention import Attention, attention
 
 
 class RefIn(TypedDict):
@@ -51,6 +52,14 @@ def build(github: GitHub) -> MCPServer:
         "unread" says why, for each repository that could not be read."""
         pulls, unread = github.awaiting_review(repos, ignore_authors or [])
         return Waiting(pulls=pulls, unread=unread)
+
+    @server.tool(annotations=READS)
+    def needs_attention(repos: Repos) -> Attention:
+        """What is wrong in the given repositories ("owner/name"): workflows whose last run failed
+        on the main branch, open secret alerts, and serious Dependabot and code scanning alerts.
+        "unread" names what could not be read, and "off" what is not turned on: neither means that
+        all is well there."""
+        return attention(github, repos)
 
     return server
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from html import escape
 
+from ypka.digest.attention import Attention, not_on, section
 from ypka.digest.config import OTHER
 from ypka.digest.group import PAGE_TITLE, Group
 from ypka.digest.items import Item, Ref
@@ -48,6 +49,8 @@ class Digest:
     minor: int = 0
     quiet: Sequence[Item] = ()
     """Pending items from earlier pages that this one lists for the last time."""
+    attention: Attention | None = None
+    """None: GitHub was not asked, or did not answer."""
 
     def numbered(self) -> list[tuple[str, Item]]:
         """In page order, each with the id that marks it on this page."""
@@ -95,6 +98,8 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
         if earlier := [(n, i) for n, i in rows if i.carried]:
             out.append("<p><strong>From earlier pages</strong></p>")
             out += _by_project(earlier)
+        if d.attention and kind == "waiting on you":
+            out += section(d.attention)
     if d.quiet:
         out.append("<h2>Gone quiet</h2><p>Pending, but with no sign for a week. Not repeated.</p>")
         rows = "".join(f"<li>{escape(i.project)}: {_named(i.text, i.refs)}</li>" for i in d.quiet)
@@ -161,6 +166,8 @@ def _coverage(d: Digest, tz: tzinfo | None) -> list[str]:
         rows.append(f"{d.cut} windows had more text than the writer was shown.")
     if d.minor:
         rows.append(f"{d.minor} finished or decided notes were left out as minor.")
+    if d.attention and (off := not_on(d.attention)):
+        rows.append(off)
     out = ["<h2>Coverage</h2><ul>", *(f"<li>{escape(r)}</li>" for r in rows), "</ul>"]
     by_id = {g.id: g for g in d.groups}
     used = {(g.app, g.title) for i in d.items for s in i.sources if (g := by_id.get(s))}

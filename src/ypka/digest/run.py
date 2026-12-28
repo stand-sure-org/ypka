@@ -11,7 +11,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
-from ypka.digest import carry, items, notes
+from ypka.digest import attention, carry, items, notes
 from ypka.digest.facts import Facts, GitHubFacts
 from ypka.digest.group import Group, gaps, group
 from ypka.digest.model import Model
@@ -74,6 +74,9 @@ def make(
     items.settle(merged.items)
     items.add_awaiting(merged.items, facts.awaiting, projects)
 
+    if facts.attention:
+        facts.attention.before = attention.seen(pages)
+
     private_dir(pages)
     start = _last_end(pages)
     if start is None:
@@ -93,6 +96,7 @@ def make(
         cut=len(noted.cut),
         minor=merged.minor,
         quiet=quiet,
+        attention=facts.attention,
     )
     path = pages / f"{digest.made:%Y-%m-%d-%H%M%S}.html"
     _write({path: render(digest, tz), path.with_suffix(".json"): _record(digest)})
@@ -150,6 +154,7 @@ def _record(d: Digest) -> str:
         "problems": list(d.problems),
         "gaps": d.gaps,
         "gone_quiet": [i.text for i in d.quiet],
+        "attention": attention.record(d.attention),
         "items": rows,
     }
     return json.dumps(doc, ensure_ascii=False, indent=1)

@@ -36,8 +36,12 @@ class Fact(TypedDict):
     """Why there is no answer, or empty."""
 
 
-class _NoAnswer(Exception):
+class NoAnswer(Exception):
     """In a few words of our own, never GitHub's or the caller's."""
+
+
+class NotOn(NoAnswer):
+    """GitHub says that the repository has this turned off, or has never used it."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -46,6 +50,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
 
+
+_NOT_ON = re.compile(
+    r"(?:is|are) (?:disabled|not enabled) (?:for|on) this repository"
+    r"|must be enabled for this repository|^no analysis found",
+    re.IGNORECASE,
+)
+"""GitHub answers 403 or 404 both for this and for a token that may not ask, so its words decide.
+They are only matched, never passed on; words that are not known count as a refusal."""
 
 _REFUSED = {
     301: "moved",
@@ -89,9 +101,9 @@ class GitHub:
         why = "not an answer"
         try:
             if not 0 < number < 2**31:
-                raise _NoAnswer("not a number GitHub gives")
-            doc = self._get(repo, f"issues/{number}")  # GitHub answers for pull requests here too
-        except _NoAnswer as exc:
+                raise NoAnswer("not a number GitHub gives")
+            doc = self.get(repo, f"issues/{number}")  # GitHub answers for pull requests here too
+        except NoAnswer as exc:
             doc, why = None, str(exc)
         if not isinstance(doc, dict):
             return Fact(
@@ -111,25 +123,29 @@ class GitHub:
 
     def _pulls(self, repo: str) -> list[dict[str, Any]] | str:
         """The rows, or why there are none."""
+        try:
+            return self.rows(repo, "pulls?state=open")
+        except NoAnswer as exc:
+            return str(exc)
+
+    def rows(self, repo: str, path: str) -> list[dict[str, Any]]:
+        """Every page of a list whose pages are numbered. ``path`` has a query already."""
         rows: list[dict[str, Any]] = []
         for page in range(1, MAX_PAGES + 1):
-            try:
-                doc = self._get(repo, f"pulls?state=open&per_page={PER_PAGE}&page={page}")
-            except _NoAnswer as exc:
-                return str(exc)
+            doc = self.get(repo, f"{path}&per_page={PER_PAGE}&page={page}")
             if not isinstance(doc, list):
-                return "not an answer"
+                raise NoAnswer("not an answer")
             rows += [r for r in doc if isinstance(r, dict) and isinstance(r.get("number"), int)]
             if len(doc) < PER_PAGE:
                 break
         return rows
 
-    def _get(self, repo: str, path: str) -> Any:
+    def get(self, repo: str, path: str = "") -> Any:
         if not is_repository(repo):
-            raise _NoAnswer("not a repository name (owner/name)")
+            raise NoAnswer("not a repository name (owner/name)")
         variable, token = self._token(repo)
         request = urllib.request.Request(  # noqa: S310 - the base is a constant
-            f"{self._base}/repos/{repo}/{path}",
+            f"{self._base}/repos/{repo}{path and f'/{path}'}",
             headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {token}",
@@ -141,12 +157,15 @@ class GitHub:
             with self._opener.open(request, timeout=TIMEOUT_S) as response:
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
+            words = _message(exc) if exc.code in (403, 404) else ""
             exc.close()
+            if _NOT_ON.search(words):
+                raise NotOn("not turned on") from None
             if exc.code == 401:
-                raise _NoAnswer(f"{variable} was refused; it may have expired") from None
-            raise _NoAnswer(_REFUSED.get(exc.code, f"status {exc.code}")) from None
+                raise NoAnswer(f"{variable} was refused; it may have expired") from None
+            raise NoAnswer(_REFUSED.get(exc.code, f"status {exc.code}")) from None
         except (OSError, http.client.HTTPException, ValueError):
-            raise _NoAnswer("no reply") from None
+            raise NoAnswer("no reply") from None
 
     def _token(self, repo: str) -> tuple[str, str]:
         """The variable's name too, so that a refusal can say which token it was."""
@@ -154,7 +173,14 @@ class GitHub:
         for variable in (f"{TOKEN_ENV}_{owner}", TOKEN_ENV):
             if token := self._env.get(variable):
                 return variable, token
-        raise _NoAnswer(f"{TOKEN_ENV} is not set")
+        raise NoAnswer(f"{TOKEN_ENV} is not set")
+
+
+def _message(exc: urllib.error.HTTPError) -> str:
+    try:
+        return str(json.loads(exc.read(10_000))["message"])
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        return ""
 
 
 def is_repository(name: str) -> bool:
@@ -190,7 +216,12 @@ def _author(row: dict[str, Any]) -> str:
 
 
 def _title(doc: dict[str, Any]) -> str:
-    return " ".join(str(doc.get("title") or "").split())[:TITLE_MAX]
+    return clean(doc.get("title"))
+
+
+def clean(words: Any) -> str:
+    """Someone else's words, on one line and not too many."""
+    return " ".join(str(words or "").split())[:TITLE_MAX]
 
 
 def _url(repo: str, number: int, kind: str) -> str:

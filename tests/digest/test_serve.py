@@ -53,7 +53,7 @@ async def test_the_tools_only_read(tmp_path):
         tools = (await client.list_tools()).tools
         for tool in tools:
             assert not (await client.call_tool(tool.name, {})).is_error
-    assert {t.name for t in tools} == {"list_pages", "read_items"}
+    assert {t.name for t in tools} == {"list_pages", "read_items", "needs_attention"}
     assert all(t.annotations.read_only_hint for t in tools)
     assert before == sorted((p, p.read_bytes()) for p in tmp_path.rglob("*") if p.is_file())
 
@@ -124,6 +124,26 @@ async def test_an_item_from_an_earlier_page_says_so(tmp_path):
     [row] = doc["items"]
     assert (row["since"], row["seen_today"]) == ("2025-12-30 09", False)
     assert (row["earlier_words"], doc["gone_quiet"]) == (["Other words"], ["Forgotten"])
+
+
+async def test_what_needs_attention(tmp_path):
+    alert = {"repo": "acme/alpha", "what": "main", "key": "5", "title": "CI", "level": ""}
+    alert |= {"url": "https://github.com/acme/alpha/actions/runs/7", "new": True}
+    write(tmp_path, "2026-01-01-060000", item())  # from before there was any
+    write(tmp_path, "2026-01-02-060000", item(), attention=None)
+    write(tmp_path, "2026-01-03-060000", item(), attention={"seen": [], "alerts": [alert]})
+    write(tmp_path, "2026-01-04-060000", item(), attention={"seen": [], "alerts": ["?"]})
+
+    async def ask(day):
+        return await call(tmp_path, "needs_attention", page=f"2026-01-0{day}-060000")
+
+    for day in (1, 2):
+        doc = (await ask(day)).structured_content
+        assert (doc["known"], doc["alerts"]) == (False, [])
+    doc = (await ask(3)).structured_content
+    assert doc["known"]
+    assert [(a["title"], a["new"]) for a in doc["alerts"]] == [("CI", True)]
+    assert (await ask(4)).is_error
 
 
 async def test_hours_with_nothing_captured_are_told(tmp_path):

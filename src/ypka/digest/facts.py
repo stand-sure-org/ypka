@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from mcp import Client, StdioServerParameters
 
+from ypka.digest.attention import Alert, Attention, missing
 from ypka.digest.items import Key, Ref
 
 TOKEN_PREFIX = "YPKA_GITHUB_TOKEN"  # noqa: S105 - the variable's name
@@ -23,6 +24,8 @@ MOST = 200
 class Facts:
     known: dict[Key, Ref] = field(default_factory=dict)
     awaiting: list[Ref] = field(default_factory=list)
+    attention: Attention | None = None
+    """None: not known."""
     problems: list[str] = field(default_factory=list)
 
 
@@ -56,20 +59,26 @@ class GitHubModule:
         try:
             asyncio.run(self._ask(out, wanted))
         except Exception as exc:  # another process: anything may come back
-            out.problems.append(_unread(exc))
+            out.problems += [_unread(exc), _no_attention(exc)]
         return out
 
     async def _ask(self, out: Facts, wanted: Sequence[Key]) -> None:
-        """Fills ``out`` as it goes. The two questions stand apart: one may fail alone."""
+        """Fills ``out`` as it goes. The questions stand apart: one may fail alone, and
+        the longest comes last."""
         server = StdioServerParameters(
             command=self._command[0], args=list(self._command[1:]), env=self.env
         )
-        async with asyncio.timeout(TIMEOUT_S), Client(server) as client:
-            for question in (self._known(client, wanted, out), self._awaiting(client, out)):
+        async with asyncio.timeout(3 * TIMEOUT_S), Client(server) as client:
+            for ask, told in (
+                (lambda: self._known(client, wanted, out), _unread),
+                (lambda: self._awaiting(client, out), _unread),
+                (lambda: self._attention(client, out), _no_attention),
+            ):
                 try:
-                    await question
+                    async with asyncio.timeout(TIMEOUT_S):
+                        await ask()
                 except Exception as exc:
-                    if (problem := _unread(exc)) not in out.problems:
+                    if (problem := told(exc)) not in out.problems:
                         out.problems.append(problem)
 
     async def _known(self, client: Client, wanted: Sequence[Key], out: Facts) -> None:
@@ -95,6 +104,21 @@ class GitHubModule:
                 f"GitHub{_reasons(list(unread.values()))}, so what awaits your review there is "
                 "missing."
             )
+
+    async def _attention(self, client: Client, out: Facts) -> None:
+        reply = await _call(client, "needs_attention", {"repos": list(self.repositories)})
+        unread = [(u["repo"], u["what"]) for u in reply["unread"]]
+        out.attention = Attention(
+            alerts=[Alert(**a) for a in reply["alerts"]],
+            unread=set(unread),
+            off=[(o["repo"], o["what"]) for o in reply["off"]],
+        )
+        if unread:
+            out.problems.append(missing(unread, _reasons([u["why"] for u in reply["unread"]])))
+
+
+def _no_attention(exc: BaseException) -> str:
+    return f"What needs attention on GitHub is not known ({_reason(exc)})."
 
 
 def _unread(exc: BaseException) -> str:
