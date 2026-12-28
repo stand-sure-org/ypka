@@ -1,8 +1,8 @@
 # Design: the first local agent, which prepares pull requests
 
-**Version:** 0.1 (for the owner's decision; nothing is built)
+**Version:** 0.2 (approved; nothing is built yet)
 **Date:** 2026-12-28
-**Changes:** v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
+**Changes:** v0.2: the owner answered Q1 to Q3. v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
 
 ## 1. What the owner gets
 Under each pull request that waits on the digest's page, a short brief:
@@ -74,9 +74,9 @@ The review is hidden from the model in this test. A new model is installed only 
 | A2 | Compare the models (section 4) | 3 | One is picked on the numbers, or the design changes |
 | A3 | Briefs on the page and in `ypka digest serve` | 3 | Each waiting pull request has a brief, or says why not |
 
-## 6. For the owner to decide
+## 6. Decided by the owner, 2026-12-28
 
-| # | Question | Proposed |
+| # | Question | Answer |
 |---|---|---|
 | Q1 | Is D11 right: the agent only prepares, and the owner approves anything that leaves the Mac or changes something? | Yes |
 | Q2 | Pull requests first, and other waiting items later? | Yes |
