@@ -22,8 +22,7 @@ async def test_both_tools_answer(hub):
     assert waits.structured_content["pulls"][0]["number"] == 1
 
 
-async def test_a_missing_token_is_an_error_that_says_so(hub):
+async def test_a_missing_token_is_said(hub):
     async with Client(build(GitHub({}, hub.base))) as client:
         reply = await client.call_tool("look_up", {"refs": [{"repo": "acme/beta", "number": 6}]})
-    assert reply.is_error
-    assert "YPKA_GITHUB_TOKEN" in reply.content[0].text
+    assert "YPKA_GITHUB_TOKEN" in reply.structured_content["items"][0]["why"]

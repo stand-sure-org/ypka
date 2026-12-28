@@ -1,7 +1,7 @@
 import pytest
 
 from tests.github.fakes import pull
-from ypka.github.api import GitHub, SignIn
+from ypka.github.api import GitHub
 
 TOKENS = {"YPKA_GITHUB_TOKEN": "t-default"}
 
@@ -48,12 +48,19 @@ def test_github_that_cannot_be_reached_is_unknown():
     assert fact["state"] == "unknown"
 
 
-def test_a_refused_or_missing_token_is_said_once(hub):
+def test_a_refused_token_is_named_and_does_not_spoil_the_other_owner(hub):
     hub.issue("acme/beta", 6, 401)
-    with pytest.raises(SignIn, match="refused"):
-        api(hub).look_up([("acme/beta", 6)])
-    with pytest.raises(SignIn, match="YPKA_GITHUB_TOKEN"):
-        api(hub, {"GITHUB_TOKEN": "too strong"}).look_up([("acme/beta", 6)])
+    hub.issue("an-owner/x", 1, state="open")
+    env = {**TOKENS, "YPKA_GITHUB_TOKEN_AN_OWNER": "t-own"}
+    bad, good = api(hub, env).look_up([("acme/beta", 6), ("an-owner/x", 1)])
+    assert bad["why"].startswith("YPKA_GITHUB_TOKEN was refused")
+    assert good["state"] == "open"
+
+
+def test_no_other_token_is_borrowed(hub):
+    [fact] = api(hub, {"GITHUB_TOKEN": "too strong"}).look_up([("acme/beta", 6)])
+    assert fact["why"] == "YPKA_GITHUB_TOKEN is not set"
+    assert hub.asked == []
 
 
 def test_an_owner_can_have_a_token_of_its_own(hub):

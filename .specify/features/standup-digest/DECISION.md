@@ -31,7 +31,7 @@ answers three questions:
 | D12 | **A pull request awaits the owner when it is open and not a draft**, in a repository the owner listed, and its author is not on the owner's ignore list. GitHub's own "review requested" is not used: the owner's agents do not set it, so that list was empty when checked on 2026-12-28. | Owner, 2026-12-28, on the first page that used it |
 | D13 | **Dependabot's pull requests do not wait for the owner.** An agent should handle them eventually; that is a design of its own. | Owner, 2026-12-28 |
 
-**The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from. The first page with GitHub's facts, the next day, was correct and complete.
+**The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from. The first page with GitHub's facts, later that day, was correct and complete.
 
 ## Alternatives
 - **Ask the agents only.** That is the stand-up itself. It cannot show what an agent left out.
@@ -44,7 +44,7 @@ answers three questions:
 |---|---|---|
 | Q1 | May the digest read GitHub? | Yes. Through a GitHub module, which is public (D7) |
 | Q2 | When should it be ready? | No fixed time: stand-ups are for agents only, are not built yet, and will be part of the cygnus/roci system. Until then the owner runs it by hand |
-| Q3 | May agents read it, or only you? | No opinion. Default: only the owner until the stand-up exists, because of Q6 |
+| Q3 | May agents read it, or only you? | No opinion. Default: only the owner until the stand-up exists, because of Q6. Since then: a local agent too (D10) |
 | Q4 | How long are digests kept? | Asked what this is about. It is about **privacy**: a digest outlives the captured text it came from, which is gone in 24 hours. Storage is tiny, and it uses no model context unless an agent reads it. Ten digests are needed to judge quality. Default: 30 days for pages and their items; marks are kept longer, as ids and verdicts without text |
 | Q5 | How do you want to mark the review pass? | In a UI (D9) |
 | Q6 | May the stand-up agents see digest text if they run on a cloud model? | **Open.** It would send words derived from the screen off this Mac, which D4 rules out. Needed before the stand-up module, not before S1 to S5 |

@@ -36,10 +36,6 @@ class Fact(TypedDict):
     """Why there is no answer, or empty."""
 
 
-class SignIn(Exception):
-    """There is no token, or GitHub refused it. No other request will do better."""
-
-
 class _NoAnswer(Exception):
     """In a few words of our own, never GitHub's or the caller's."""
 
@@ -131,11 +127,12 @@ class GitHub:
     def _get(self, repo: str, path: str) -> Any:
         if not is_repository(repo):
             raise _NoAnswer("not a repository name (owner/name)")
+        variable, token = self._token(repo)
         request = urllib.request.Request(  # noqa: S310 - the base is a constant
             f"{self._base}/repos/{repo}/{path}",
             headers={
                 "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {self._token(repo)}",
+                "Authorization": f"Bearer {token}",
                 "X-GitHub-Api-Version": "2022-11-28",
                 "User-Agent": "ypka",
             },
@@ -146,17 +143,18 @@ class GitHub:
         except urllib.error.HTTPError as exc:
             exc.close()
             if exc.code == 401:
-                raise SignIn("GitHub refused the token; it may have expired") from None
+                raise _NoAnswer(f"{variable} was refused; it may have expired") from None
             raise _NoAnswer(_REFUSED.get(exc.code, f"status {exc.code}")) from None
         except (OSError, http.client.HTTPException, ValueError):
             raise _NoAnswer("no reply") from None
 
-    def _token(self, repo: str) -> str:
+    def _token(self, repo: str) -> tuple[str, str]:
+        """The variable's name too, so that a refusal can say which token it was."""
         owner = re.sub(r"\W", "_", repo.split("/")[0]).upper()
-        token = self._env.get(f"{TOKEN_ENV}_{owner}") or self._env.get(TOKEN_ENV)
-        if not token:
-            raise SignIn(f"{TOKEN_ENV} is not set")
-        return token
+        for variable in (f"{TOKEN_ENV}_{owner}", TOKEN_ENV):
+            if token := self._env.get(variable):
+                return variable, token
+        raise _NoAnswer(f"{TOKEN_ENV} is not set")
 
 
 def is_repository(name: str) -> bool:

@@ -38,8 +38,9 @@ def test_a_repository_that_cannot_be_read_is_a_problem(hub):
 
 
 def test_a_failure_is_a_problem_and_never_an_exception(hub):
-    [problem] = module(hub.base, env={}).facts([("acme/beta", 6)]).problems
-    assert "YPKA_GITHUB_TOKEN" in problem
+    problems = module(hub.base, env={}).facts([("acme/beta", 6)]).problems
+    assert len(problems) == 2  # the names, and what awaits review
+    assert all("YPKA_GITHUB_TOKEN is not set" in p for p in problems)
     broken = GitHubModule(["acme/beta"], [], ENV, ["/nowhere/python"])
     assert "GitHub could not be read" in broken.facts([]).problems[0]
 

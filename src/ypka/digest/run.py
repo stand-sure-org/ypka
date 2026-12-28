@@ -129,7 +129,13 @@ def _record(d: Digest) -> str:
         }
         for number, i in d.numbered()
     ]
-    doc = {"start_ms": d.start_ms, "end_ms": d.end_ms, "problems": list(d.problems), "items": rows}
+    doc = {
+        "start_ms": d.start_ms,
+        "end_ms": d.end_ms,
+        "problems": list(d.problems),
+        "gaps": d.gaps,
+        "items": rows,
+    }
     return json.dumps(doc, ensure_ascii=False, indent=1)
 
 

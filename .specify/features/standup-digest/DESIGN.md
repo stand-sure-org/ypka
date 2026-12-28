@@ -202,8 +202,11 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
 - **Off unless `config.toml` says `agents = "local"`.** That is the owner's promise, not a check: a program on
   the other end of a pipe cannot be asked where its model runs. Do not add this server to an agent that uses
   a cloud model (D4, Q6).
-- **Doubts travel with the item.** Each has `verify`, true or false, and a `doubts` list in plain words, and a page has its `problems`, so an
-  agent does not need to know what a verdict means.
+- **Doubts travel with the item.** Each has `verify`, true or false, and a `doubts` list in plain words, and a page has its `problems`, with the hours that are missing, so an
+  agent does not need to know what a verdict means. `verify` was added after a small model flagged every item
+  when it had only the list.
+- **An empty answer means none found**, never a mistake: a project that is not on the page is an error that
+  names those that are.
 - An item's id holds its page (`2026-01-01-060000/d3`), so it still means the same item tomorrow.
 - The server says that all of it is data. That is advice to a model, not a barrier, so an agent that can act must
   not act on an item alone (D11).

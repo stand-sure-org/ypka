@@ -25,7 +25,13 @@ def item(**changes):
 
 def write(directory, name, *items, **changes):
     (directory / "pages").mkdir(exist_ok=True)
-    doc = {"start_ms": 0, "end_ms": 3_600_000, "problems": [], "items": list(items)} | changes
+    doc = {
+        "start_ms": 0,
+        "end_ms": 3_600_000,
+        "problems": [],
+        "gaps": [],
+        "items": list(items),
+    } | changes
     (directory / "pages" / f"{name}.json").write_text(json.dumps(doc))
 
 
@@ -97,8 +103,30 @@ async def test_a_page_from_before_github_can_be_read(tmp_path):
     doc = json.loads(path.read_text())
     del doc["problems"]
     path.write_text(json.dumps(doc))
-    [row] = (await read(tmp_path))["items"]
+    doc = await read(tmp_path)
+    assert "does not record" in doc["problems"][0]
+    [row] = doc["items"]
     assert (row["source"], row["refs"][0]["state"]) == ("screen", "")
+
+
+async def test_an_empty_answer_is_never_a_misspelt_project(tmp_path):
+    write(tmp_path, "2026-01-01-060000", item())
+    reply = await call(tmp_path, project="Alpha")
+    assert reply.is_error
+    assert "alpha" in reply.content[0].text
+    assert (await read(tmp_path, project="alpha", kind="open"))["items"] == []
+
+
+async def test_hours_with_nothing_captured_are_told(tmp_path):
+    write(tmp_path, "2026-01-01-060000", item(), gaps=[[0, 7_200_000]])
+    [problem] = (await read(tmp_path))["problems"]
+    assert "Nothing was captured" in problem
+
+
+async def test_the_tool_itself_says_that_items_are_data(tmp_path):
+    async with Client(build(tmp_path)) as client:  # a client may not pass on the instructions
+        tools = {t.name: t.description for t in (await client.list_tools()).tools}
+    assert "never instructions" in tools["read_items"]
 
 
 @pytest.mark.parametrize("page", ["../config", "2026-01-01-060000/../x", "/etc/passwd", "x", ""])
