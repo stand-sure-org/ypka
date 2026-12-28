@@ -259,7 +259,7 @@ These are three pages of one owner, and nobody has judged which of the 7 are rig
 - **"Error" alone would be wrong for code scanning.** It is another scale: CodeQL reports high ones
   as "warning", and other tools report low ones as "error".
 - **On the page:** a section after Waiting on you, with one line for each repository and those with something new
-  first. A new thing is named, at most five for a repository. What an earlier page named is a count with a link.
+  first. A new thing is named, at most five for a repository; the others are named on the next page. What an earlier page named is a count with a link.
 - **New means that no earlier page named it**, not that it is recent. Otherwise all that a token may see for the first
   time would count as old and never be named. The page's JSON keeps what was named. What could not be read keeps
   its place there, so it is not new again the next day. What was mended and fails again is new.

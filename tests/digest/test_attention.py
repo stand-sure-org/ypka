@@ -83,11 +83,19 @@ def test_one_line_for_each_repository_with_new_ones_first(store, tmp_path):
     assert places == sorted(places)
 
 
-def test_many_new_ones_are_cut_and_counted(store, tmp_path):
-    text = Days(store, tmp_path).page(*(alert(str(n), title=f"T{n}.") for n in range(1, 10)))
-    assert "T5." in text
-    assert "T6." not in text
-    assert "4 more new" in text
+def test_what_did_not_fit_is_named_on_the_next_page(store, tmp_path):
+    days = Days(store, tmp_path)
+    alerts = [alert(str(n), title=f"T{n}.") for n in range(1, 10)]
+
+    def named(text):
+        return [n for n in range(1, 10) if f"T{n}." in text]
+
+    first = days.page(*alerts)
+    assert (named(first), "4 more new" in first) == ([1, 2, 3, 4, 5], True)
+    second = days.page(*alerts)
+    assert (named(second), "5 Dependabot alerts" in second) == ([6, 7, 8, 9], True)
+    third = days.page(*alerts)
+    assert (named(third), "9 Dependabot alerts" in third) == ([], True)
 
 
 def test_what_is_off_is_told_without_alarm(store, tmp_path):

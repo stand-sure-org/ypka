@@ -59,7 +59,9 @@ class GitHubModule:
         try:
             asyncio.run(self._ask(out, wanted))
         except Exception as exc:  # another process: anything may come back
-            out.problems += [_unread(exc), _no_attention(exc)]
+            out.problems.append(_unread(exc))
+            if out.attention is None:
+                out.problems.append(_no_attention(exc))
         return out
 
     async def _ask(self, out: Facts, wanted: Sequence[Key]) -> None:

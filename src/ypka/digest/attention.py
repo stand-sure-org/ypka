@@ -53,6 +53,16 @@ class Attention:
     def new(self, a: Alert) -> bool:
         return a.id not in self.before
 
+    def named(self) -> list[Alert]:
+        """The new ones that this page has room for. The others are still new on the next."""
+        room = Counter({a.repo: NAMED for a in self.alerts})
+        out = []
+        for a in sorted(self.alerts, key=_urgency):
+            if self.new(a) and room[a.repo]:
+                room[a.repo] -= 1
+                out.append(a)
+        return out
+
 
 def seen(pages: Path) -> set[Id]:
     """From the last page that knew. A time would not do: what is old on GitHub is still new here
@@ -69,9 +79,10 @@ def record(a: Attention | None) -> dict[str, Any] | None:
     """None: not known. What could not be read this time is still remembered."""
     if a is None:
         return None
-    kept = {i for i in a.before if i[:2] in a.unread}
+    there = {x.id for x in a.alerts}
+    kept = {i for i in a.before if i in there or i[:2] in a.unread}
     return {
-        "seen": sorted(kept | {x.id for x in a.alerts}),
+        "seen": sorted(kept | {x.id for x in a.named()}),
         "alerts": [asdict(x) | {"new": a.new(x)} for x in a.alerts],
     }
 
@@ -84,10 +95,13 @@ def section(a: Attention) -> list[str]:
     by_repo: dict[str, list[Alert]] = {}
     for alert in sorted(a.alerts, key=_urgency):
         by_repo.setdefault(alert.repo, []).append(alert)
+    named = a.named()
     lines = []
     for repo, alerts in by_repo.items():
         new = [x for x in alerts if a.new(x)]
-        lines.append((not new, repo.split("/")[-1], _line(repo, new, alerts)))
+        lines.append(
+            (not new, repo.split("/")[-1], _line(new, [x for x in new if x in named], alerts))
+        )
     return [*out, "<ul>", *(f"<li>{text}</li>" for *_, text in sorted(lines)), "</ul>"]
 
 
@@ -96,17 +110,18 @@ def _urgency(a: Alert) -> tuple[int, int]:
     return list(WHAT).index(a.what), level
 
 
-def _line(repo: str, new: Sequence[Alert], alerts: Sequence[Alert]) -> str:
+def _line(new: Sequence[Alert], named: Sequence[Alert], alerts: Sequence[Alert]) -> str:
+    repo = alerts[0].repo
     parts = []
     if new:
-        named = [
+        words = [
             f"{WHAT[x.what][0]}{f' ({escape(x.level)})' if x.level else ''} "
             f'“<a href="{escape(x.url)}">{escape(x.title)}</a>”'
-            for x in new[:NAMED]
+            for x in named
         ]
-        if len(new) > NAMED:
-            named.append(f"{len(new) - NAMED} more new")
-        parts.append(f"new: {'; '.join(named)}.")
+        if len(new) > len(named):
+            words.append(f"{len(new) - len(named)} more new")
+        parts.append(f"new: {'; '.join(words)}.")
     if old := Counter(x.what for x in alerts if x not in new):
         counts = [
             f'<a href="https://github.com/{escape(repo)}/{WHAT[w][2]}">{n} {WHAT[w][n > 1]}</a>'
