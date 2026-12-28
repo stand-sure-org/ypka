@@ -1,8 +1,8 @@
 # Decision: stand-up digest
 
-**Version:** 0.5 (carry-over, attention, agent)
+**Version:** 0.6 (D11 confirmed)
 **Date:** 2026-12-28
-**Changes:** v0.5: D14 to D16. v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
+**Changes:** v0.6: D11 is the owner's. v0.5: D14 to D16. v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
 
 ## Use case
 The owner runs many coding agents. They will hold a stand-up of their own (agents only; part of the
@@ -27,7 +27,7 @@ answers three questions:
 | D8 | **Modules talk over MCP.** A stand-up module may be public if it talks to an MCP server and not to a private API. So the digest offers its items over MCP, and the stand-up side reads them there. | Proposed, from the owner's condition |
 | D9 | **The review pass is marked in a UI.** | Owner, 2026-12-27 |
 | D10 | **The next reader is a local agent.** So the order is S3 (GitHub), then the read-only MCP part of S5, then S4 (UI). | Owner, 2026-12-28 |
-| D11 | **That agent only prepares work.** The owner approves anything that leaves the Mac or changes something. | Proposed |
+| D11 | **That agent only prepares work.** The owner approves anything that leaves the Mac or changes something. | Owner, 2026-12-28 |
 | D12 | **A pull request awaits the owner when it is open and not a draft**, in a repository the owner listed, and its author is not on the owner's ignore list. GitHub's own "review requested" is not used: the owner's agents do not set it, so that list was empty when checked on 2026-12-28. | Owner, 2026-12-28, on the first page that used it |
 | D13 | **Dependabot's pull requests do not wait for the owner.** An agent should handle them eventually; that is a design of its own. | Owner, 2026-12-28 |
 | D14 | **Pending work stays on the pages until something settles it**, and is never dropped without a word. | Proposed, 2026-12-28 |
