@@ -1,8 +1,8 @@
 # Design: the first local agent, which prepares pull requests
 
-**Version:** 0.2 (approved; nothing is built yet)
+**Version:** 0.3 (A1 built)
 **Date:** 2026-12-28
-**Changes:** v0.2: the owner answered Q1 to Q3. v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
+**Changes:** v0.3: A1 as built (section 7); section 4 made exact. v0.2: the owner answered Q1 to Q3. v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
 
 ## 1. What the owner gets
 Under each pull request that waits on the digest's page, a short brief:
@@ -62,9 +62,11 @@ finished pull requests whose review is known:
 | Says something that the change does not show | At most 1 brief in 20 |
 | Names the place that the review objected to | More than half |
 | Suggests a merge where the review asked for changes | Never |
+| Tells what to look at without naming a problem ("needs careful review") | At most 1 remark in 10 |
 | Time | Under a minute for each |
 
-The review is hidden from the model in this test. A new model is installed only if all of these fail.
+The review is hidden from the model in this test. A new model is installed only if no
+installed one meets every measure. Time is the median on the owner's Mac, with the model already loaded.
 
 ## 5. Increments
 
@@ -81,3 +83,21 @@ The review is hidden from the model in this test. A new model is installed only 
 | Q1 | Is D11 right: the agent only prepares, and the owner approves anything that leaves the Mac or changes something? | Yes |
 | Q2 | Pull requests first, and other waiting items later? | Yes |
 | Q3 | A fixed path rather than a loop, although D16 says "agent"? | Yes |
+
+## 7. As built
+**A1, read and brief** (`src/ypka/github/pull.py`, `src/ypka/prep/brief.py`). Nothing calls it yet: A3 puts it on the page.
+- The GitHub module's `read_pull` returns the changes, the remarks, and where checks and reviews stand.
+- **Checks:** each workflow by its last run on that commit, apart for a push and a pull request. Any end but success counts as a failure, also a cancelled one.
+  Checks that are not GitHub workflows are not seen.
+- **Reviews:** each reviewer's last verdict. An approval of an earlier commit is told apart, and does not stop a merge
+  suggestion.
+- **The model is not told about checks or approvals**, so it cannot repeat them wrongly. Remarks
+  are only counted for the owner, since they often say that all is well.
+- When a merge is held back, the model's reason goes too, since it argued for the merge. The brief lists what spoke against.
+- A pull request without any checks may still get "merge"; the brief says that there were none.
+- **A first look at three pull requests of this repository** with `qwen3-coder:30b`: 3 to 22 seconds each, and fair summaries.
+  But what to look at was mostly filler ("needs careful review"), and it wanted to merge only the smallest, a license
+  file. A2 must solve this before A3, hence the added measure in section 4.
+- **For A2:** the model's own suggestion is scored, before the rules, since a finished pull request is never open. The changes
+  are those of the commit that the review was about. Only public pull requests are used. Each point to look at must quote a
+  changed line, so that code can drop one that is made up.

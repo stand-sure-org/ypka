@@ -115,7 +115,7 @@ class GitHub:
             repo=repo,
             number=number,
             kind=kind,
-            state=_state(doc, isinstance(pull, dict) and bool(pull.get("merged_at"))),
+            state=state_of(doc, isinstance(pull, dict) and bool(pull.get("merged_at"))),
             title=_title(doc),
             url=_url(repo, number, kind),
             why="",
@@ -128,14 +128,15 @@ class GitHub:
         except NoAnswer as exc:
             return str(exc)
 
-    def rows(self, repo: str, path: str) -> list[dict[str, Any]]:
-        """Every page of a list whose pages are numbered. ``path`` has a query already."""
+    def rows(self, repo: str, path: str, key: str = "number") -> list[dict[str, Any]]:
+        """Every page of a list whose pages are numbered. A row without ``key`` is no row."""
+        path += "&" if "?" in path else "?"
         rows: list[dict[str, Any]] = []
         for page in range(1, MAX_PAGES + 1):
-            doc = self.get(repo, f"{path}&per_page={PER_PAGE}&page={page}")
+            doc = self.get(repo, f"{path}per_page={PER_PAGE}&page={page}")
             if not isinstance(doc, list):
                 raise NoAnswer("not an answer")
-            rows += [r for r in doc if isinstance(r, dict) and isinstance(r.get("number"), int)]
+            rows += [r for r in doc if isinstance(r, dict) and isinstance(r.get(key), int | str)]
             if len(doc) < PER_PAGE:
                 break
         return rows
@@ -188,7 +189,7 @@ def is_repository(name: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+", name))
 
 
-def _state(doc: dict[str, Any], merged: bool) -> State:
+def state_of(doc: dict[str, Any], merged: bool) -> State:
     if merged:
         return "merged"
     if doc.get("state") == "closed":

@@ -11,6 +11,7 @@ from pydantic import Field
 
 from ypka.github.api import BASE, Fact, GitHub
 from ypka.github.attention import Attention, attention
+from ypka.github.pull import Read, read_pull
 
 
 class RefIn(TypedDict):
@@ -60,6 +61,13 @@ def build(github: GitHub) -> MCPServer:
         "unread" names what could not be read, and "off" what is not turned on: neither means that
         all is well there."""
         return attention(github, repos)
+
+    @server.tool(name="read_pull", annotations=READS)
+    def read(repo: str, number: int) -> Read:
+        """One pull request ("owner/name" and its number): its changes, the remarks on it, and
+        where its checks and reviews stand. "missing" names each part that could not be read, and
+        says why; "why" does so when nothing could be."""
+        return read_pull(github, repo, number)
 
     return server
 
