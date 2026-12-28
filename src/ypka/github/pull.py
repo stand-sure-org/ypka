@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Literal, TypedDict
 
-from ypka.github.api import PER_PAGE, GitHub, NoAnswer, State, clean, state_of
+from ypka.github.api import MAX_PAGES, PER_PAGE, GitHub, NoAnswer, State, clean, state_of
 
 EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 """Git's name for a file with nothing in it."""
@@ -67,9 +67,11 @@ def read_pull(github: GitHub, repo: str, number: int) -> Read:
         try:
             return read()
         except NoAnswer as exc:
-            missing[name] = str(exc)
+            why = str(exc)
         except (KeyError, TypeError, AttributeError):
-            missing[name] = "not an answer"
+            why = "not an answer"
+        # Remarks are read in two parts, and both can fail.
+        missing[name] = f"{missing[name]}; {why}" if missing.get(name, why) != why else why
         return otherwise
 
     files = part(
@@ -118,8 +120,15 @@ def _checks(github: GitHub, repo: str, head: str) -> tuple[Checks, list[str]]:
     """GitHub's workflows, each by its last run on this commit that was not skipped. A push and a
     pull request can both start one, and each run counts. Any end that
     is not a success counts as a failure, also one that is new to this code."""
-    query = f"actions/runs?head_sha={head}&per_page={PER_PAGE}"
-    runs = github.get(repo, query)["workflow_runs"]
+    runs: list[dict[str, Any]] = []
+    for page in range(1, MAX_PAGES + 1):
+        query = f"actions/runs?head_sha={head}&per_page={PER_PAGE}&page={page}"
+        rows = github.get(repo, query)["workflow_runs"]
+        runs += rows
+        if len(rows) < PER_PAGE:
+            break
+    else:
+        raise NoAnswer(f"more than {len(runs)} runs")  # one that was not read may have failed
     last: dict[tuple[int, str], dict[str, Any]] = {}
     for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
         if run["conclusion"] not in ("skipped", "neutral"):

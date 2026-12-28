@@ -4,11 +4,21 @@ import pytest
 
 from ypka.digest.model import Unreadable
 from ypka.prep import brief as prep
-from ypka.prep.brief import brief
+from ypka.prep.brief import Look, brief
 
 
-def file(path="parser.py", patch="@@ -1 +1 @@\n-a\n+b", shown=True):
+def file(path="parser.py", patch=None, shown=True):
+    patch = LIMIT if patch is None else patch
     return {"path": path, "status": "modified", "patch": patch, "shown": shown}
+
+
+LIMIT = (
+    "@@ -1,3 +1,3 @@ class Parser:\n def parse(self):\n-    limit = 100\n+    limit = 1000\n+    }"
+)
+
+
+def row(file="parser.py", line="limit = 1000", what="The limit went up."):
+    return {"file": file, "line": line, "what": what}
 
 
 def pull(*files, **more):
@@ -35,7 +45,7 @@ class Writer:
     def __init__(self, *replies, **changes):
         good = {
             "changes": "The parser keeps empty lines.",
-            "look_at": [{"file": "parser.py", "what": "The limit went up."}],
+            "look_at": [row()],
             "suggestion": "merge",
             "why": "It is small.",
         }
@@ -57,7 +67,7 @@ def test_a_brief():
         "merge",
         "It is small.",
     )
-    assert b.look_at == [("parser.py", "The limit went up.")]
+    assert b.look_at == [Look("parser.py", "limit = 1000", "The limit went up.")]
     assert (b.head, b.checks, b.review, b.writer) == ("c0ffee", "passed", "approved", "fake")
     assert (b.held, b.not_read) == ([], [])
 
@@ -90,9 +100,58 @@ def test_another_suggestion_stands_whatever_the_facts():
 
 
 def test_a_file_that_is_not_in_the_pull_request_is_dropped():
-    rows = [{"file": f, "what": "x"} for f in ("invented.py", "parser.py", "unseen.py")]
+    rows = [row(f) for f in ("invented.py", "parser.py", "unseen.py")]
     b = brief(pull(file(), file("unseen.py", "", shown=False)), Writer(look_at=rows))
-    assert [f for f, _ in b.look_at] == ["parser.py"]
+    assert [look.file for look in b.look_at] == ["parser.py"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "limit = 1000",
+        "+    limit = 1000",
+        "+limit  =  1000",
+        "limit = 10",  # a part of it
+        "-    limit = 100",
+        "limit = 1000...",
+        "`limit = 1000`",
+        "\n+    limit = 1000\n+    }",
+    ],
+)
+def test_a_changed_line_may_be_quoted_loosely(line):
+    [look] = brief(pull(), Writer(look_at=[row(line=line)])).look_at
+    assert look.line in ("limit = 1000", "limit = 100")  # as the file has it
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "limit = 5000",
+        "def parse(self):",  # shown, but not changed
+        "@@ -1,3 +1,3 @@ class Parser:",
+        "class Parser:",
+        "other = 1",  # changed in another file
+        "}",
+        "limit",
+        "",
+    ],
+)
+def test_a_remark_without_a_changed_line_is_dropped(line):
+    files = [file(), file("other.py", "@@ -1 +1 @@\n-other = 0\n+other = 1")]
+    assert brief(pull(*files), Writer(look_at=[row(line=line)])).look_at == []
+
+
+def test_a_changed_line_that_starts_with_a_sign_is_found():
+    listed = file("a.yml", "@@ -1 +1,2 @@\n on:\n+- push to main\n---- old mark\n")
+    looks = [row("a.yml", "- push to main"), row("a.yml", "+- push to main")]
+    b = brief(pull(listed), Writer(look_at=[*looks, row("a.yml", "--- old mark")]))
+    assert [look.line for look in b.look_at] == ["- push to main"] * 2 + ["--- old mark"]
+
+
+def test_there_is_room_for_long_quotes():
+    long = "x " * 200
+    b = brief(pull(file(patch=f"+{long}")), Writer(look_at=[row(line=long)] * 3))
+    assert [len(look.line) for look in b.look_at] == [prep.LINE] * 3
 
 
 @pytest.mark.parametrize("changes", [{"changes": " "}, {"suggestion": "approve"}, {"why": 3}])
