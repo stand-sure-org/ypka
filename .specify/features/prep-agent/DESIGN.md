@@ -1,0 +1,83 @@
+# Design: the first local agent, which prepares pull requests
+
+**Version:** 0.1 (for the owner's decision; nothing is built)
+**Date:** 2026-12-28
+**Changes:** v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
+
+## 1. What the owner gets
+Under each pull request that waits on the digest's page, a short brief:
+
+> **Changes:** the parser keeps empty lines; one new test file.
+> **Checks:** all passed. **Review:** approved, 2 remarks, none answered.
+> **Look at:** `parser.py`: the limit went from 100 to 1000 and no test covers it.
+> **Suggests:** merge after a look at the limit.
+
+The owner decides. The agent changes nothing, on GitHub or on the Mac (D11).
+
+**Why pull requests first:** everything needed to prepare one can be read, and about half of what waited on the first
+three pages named one (8 of 17). An item such as "restart the gate" has no source to read, so it stays as it is.
+
+## 2. How it works
+
+```
+waiting pull requests  ->  read from GitHub  ->  brief  ->  rules  ->  page and MCP
+   (digest's items)          (code, GET)        (model)    (code)
+```
+
+1. **Code reads** the description, changed files, reviews, comments and check results, with the GitHub module.
+2. **The model writes** the changes, what to look at, and a suggestion. It gets text and returns fields.
+   It has no tools.
+3. **Code checks the reply.** A file that is not in the pull request is dropped. The state of checks and reviews comes from
+   GitHub, never from the model. "Merge" is not allowed when a check failed or is still running, a review asks for
+   changes, or part of the change was not read; the brief then says which.
+4. A brief is kept with the commit it was written for, and written again only when that commit, the checks or the reviews
+   change.
+
+**A fixed path, not an agent that picks its own steps.** Both were considered:
+
+| | Fixed path (proposed) | The model picks tools in a loop |
+|---|---|---|
+| Hostile text in a pull request | Can only spoil one brief | Can steer what is read next |
+| Small local model | One question at a time | Must also plan, which small ones do badly |
+| Tests | Same input, same steps | Every run differs |
+| Later work with unknown steps | Needs new code | Can cope |
+
+The Dependabot agent (D13) may need the second. It gets its own design.
+
+## 3. Limits
+- **Private code stays on the Mac.** The model must be local, by the digest's own check (D4). The changed lines are not
+  saved; only the brief is, for 30 days like its page.
+- **A large pull request is not read whole.** In a sample of 41, half were under 11,000 characters and one in five over
+  60,000. Generated and lock files are left out first, then the largest. The brief names what was left out.
+- **A brief is a lead, not a review.** It is marked as written by a model, and does not replace the review on GitHub.
+- **Access:** the changed files, reviews and comments can be read with today's token. Check results need Actions, read-only,
+  which S7 needs too. Until then the brief says "checks not known" and never suggests a merge.
+
+## 4. Which model
+Start with `qwen3-coder:30b`. Compare it with `gemma4`, `glm-4.7-flash` and `devstral-small-2`, all installed already, on 20
+finished pull requests whose review is known:
+
+| Measure | Wanted |
+|---|---|
+| Says something that the change does not show | At most 1 brief in 20 |
+| Names the place that the review objected to | More than half |
+| Suggests a merge where the review asked for changes | Never |
+| Time | Under a minute for each |
+
+The review is hidden from the model in this test. A new model is installed only if all of these fail.
+
+## 5. Increments
+
+| ID | Increment | Points | Done when |
+|---|---|---:|---|
+| A1 | Read a pull request; the rules; a brief from a fake model | 5 | A reply that breaks a rule never reaches the page; only GET is sent |
+| A2 | Compare the models (section 4) | 3 | One is picked on the numbers, or the design changes |
+| A3 | Briefs on the page and in `ypka digest serve` | 3 | Each waiting pull request has a brief, or says why not |
+
+## 6. For the owner to decide
+
+| # | Question | Proposed |
+|---|---|---|
+| Q1 | Is D11 right: the agent only prepares, and the owner approves anything that leaves the Mac or changes something? | Yes |
+| Q2 | Pull requests first, and other waiting items later? | Yes |
+| Q3 | A fixed path rather than a loop, although D16 says "agent"? | Yes |
