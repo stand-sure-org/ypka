@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ypka.digest import items, notes
+from ypka.digest.facts import Facts, GitHubFacts
 from ypka.digest.group import Group, gaps, group
 from ypka.digest.model import Model
 from ypka.digest.page import Digest, render
@@ -44,6 +45,7 @@ def make(
     now: datetime,
     tz: tzinfo | None = None,
     problems: Sequence[str] = (),
+    github: GitHubFacts | None = None,
 ) -> Result | None:
     """None when nothing is saved. Raises, with every event kept, when a model is down."""
     events = store.events()
@@ -56,7 +58,13 @@ def make(
     merged = items.merge(noted.notes, writer)
     unsettled = items.find_settled(merged.items, noted.notes, writer)
     items.check(merged.items, groups, checker, tz)
-    items.add_names(merged.items, groups, projects)
+    # After the check: the checker judges what the screen showed, and GitHub has the last word.
+    facts = Facts()
+    if github:
+        facts = github.facts(items.wanted(merged.items, groups, github.repositories))
+    items.add_names(merged.items, groups, projects, facts.known)
+    items.settle(merged.items)
+    items.add_awaiting(merged.items, facts.awaiting, projects)
 
     pages = directory / "pages"
     private_dir(pages)
@@ -74,7 +82,7 @@ def make(
         items=merged.items,
         groups=groups,
         gaps=gaps(events, start, end),
-        problems=[*problems, *_problems(noted.failed, merged, unsettled)],
+        problems=[*facts.problems, *problems, *_problems(noted.failed, merged, unsettled)],
         cut=len(noted.cut),
         minor=merged.minor,
     )
@@ -97,7 +105,7 @@ def _problems(failed: Sequence[Group], merged: items.Merged, unsettled: int) -> 
         out.append(f"Notes could not be merged, so a thing may be listed twice: {names}.")
     if unsettled:
         out.append(f"{unsettled} open item(s) could not be compared with later notes.")
-    if unchecked := sum(i.verdict is None for i in merged.items):
+    if unchecked := sum(i.verdict is None and not i.from_github for i in merged.items):
         out.append(f"{unchecked} item(s) could not be checked.")
     return out
 
@@ -113,8 +121,9 @@ def _record(d: Digest) -> str:
             "text": i.text,
             "verdict": i.verdict,
             "maybe_settled_by": i.settled_by.text if i.settled_by else None,
+            "from_github": i.from_github,
             "refs": [
-                {"number": n, "repo": r.repo, "title": r.title, "url": r.url}
+                {"number": n, "repo": r.repo, "title": r.title, "url": r.url, "state": r.state}
                 for n, r in i.refs.items()
             ],
         }

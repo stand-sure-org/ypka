@@ -6,6 +6,8 @@ import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+from ypka.github.api import is_repository
+
 OTHER = "other"
 """Where the models put what belongs to no listed project."""
 
@@ -16,6 +18,10 @@ class Config:
     writer: str = "qwen3-coder:30b"
     checker: str = "gemma4:latest"
     ollama: str = "http://127.0.0.1:11434"
+    repositories: tuple[str, ...] = ()
+    """``owner/name``, each listed by the owner. GitHub is asked about these and no others."""
+    ignore_authors: tuple[str, ...] = ()
+    """Whose pull requests do not wait for the owner, such as a bot's."""
 
 
 def load(directory: Path) -> Config:
@@ -35,6 +41,13 @@ def load(directory: Path) -> Config:
         raise ValueError(f"{path}: projects must be a list of names")
     if unknown := set(doc) - {f.name for f in fields(Config)}:
         raise ValueError(f"{path}: unknown setting {', '.join(sorted(unknown))}")
-    if not all(isinstance(v, str) for v in doc.values()):
-        raise ValueError(f"{path}: every setting but projects must be text")
+    for name in ("repositories", "ignore_authors"):
+        value = doc.setdefault(name, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError(f"{path}: {name} must be a list of names")
+        doc[name] = tuple(dict.fromkeys(value))
+    if not all(is_repository(r) for r in doc["repositories"]):
+        raise ValueError(f"{path}: repositories must be written as owner/name")
+    if not all(isinstance(v, str | tuple) for v in doc.values()):
+        raise ValueError(f"{path}: every other setting must be text")
     return Config(tuple(p for p in dict.fromkeys(projects) if p != OTHER), **doc)

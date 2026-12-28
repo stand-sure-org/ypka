@@ -7,6 +7,8 @@ import pytest
 
 from tests.digest.fakes import FakeModel, ev, ids, note
 from ypka.digest import run
+from ypka.digest.facts import Facts
+from ypka.digest.items import Ref
 from ypka.digest.model import ModelDown
 from ypka.digest.store import Store
 
@@ -26,7 +28,7 @@ def add(store, *events):
         store.save({"id": e.id, "ts_ms": e.ts_ms, "app": e.app}, payload)
 
 
-def make(store, tmp_path, now=NOW, checker=None, problems=(), **replies):
+def make(store, tmp_path, now=NOW, checker=None, problems=(), github=None, **replies):
     return run.make(
         store,
         tmp_path,
@@ -36,6 +38,7 @@ def make(store, tmp_path, now=NOW, checker=None, problems=(), **replies):
         now=now,
         tz=UTC,
         problems=problems,
+        github=github,
     )
 
 
@@ -148,3 +151,39 @@ def test_pages_go_after_thirty_days(store, tmp_path):
     assert not first.with_suffix(".json").exists()
     assert other.exists()
     assert len(pages(tmp_path)) == 3
+
+
+class FakeGitHub:
+    repositories = ("acme/alpha",)
+
+    def __init__(self, facts):
+        self.reply = facts
+        self.wanted = None
+
+    def facts(self, wanted):
+        self.wanted = list(wanted)
+        return self.reply
+
+
+def test_github_has_the_last_word(store, tmp_path):
+    add(store, ev(1, text="alpha PR #5 is ready, please merge"))
+    url = "https://github.com/acme/alpha/pull/"
+    facts = Facts(
+        known={("acme/alpha", 5): Ref("acme/alpha", "Parse it", f"{url}5", "merged", 5)},
+        awaiting=[Ref("acme/alpha", "Print it", f"{url}9", "open", 9)],
+        problems=["GitHub was slow"],
+    )
+    github = FakeGitHub(facts)
+    asks = {"items": [note("Merge PR #5", "waiting on you")]}
+    result = make(store, tmp_path, github=github, notes=asks)
+    assert github.wanted == [("acme/alpha", 5)]
+    rows = json.loads(result.path.with_suffix(".json").read_text())["items"]
+    assert [(r["kind"], r["refs"][0]["state"], r["from_github"]) for r in rows] == [
+        ("waiting on you", "open", True),
+        ("done", "merged", False),
+    ]
+    html = result.path.read_text()
+    assert "GitHub was slow" in html
+    assert "alpha #5</a>, merged" in html
+    assert "not checked" not in html
+    assert "could not be checked" not in html
