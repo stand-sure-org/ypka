@@ -98,10 +98,8 @@ def test_a_later_note_only_marks_it(first, store, tmp_path):
     assert row["maybe_settled_by"] == "Merged the parser"
     [row] = pending(second(store, tmp_path, 1.5, 2300))
     assert row["maybe_settled_by"] == "Merged the parser"  # and the mark stays
-    html = (tmp_path / "pages").glob("*.html")
-    assert "From earlier pages, maybe settled" in max(html).read_text()
-    result = second(store, tmp_path, 4, 5800)
-    assert (pending(result), page(result)["gone_quiet"]) == ([], ["Merge PR #5"])
+    [row] = pending(second(store, tmp_path, 4, 5800))
+    assert row["text"] == "Merge PR #5"  # one model's guess does not end it early
 
 
 @pytest.mark.parametrize(
@@ -110,7 +108,8 @@ def test_a_later_note_only_marks_it(first, store, tmp_path):
         ("The merge of #5 is finished", {"over": "yes"}, False),
         ("The merge of #5 is finished", {"over": "no"}, True),
         ("The merge of #5 is finished", "{", True),
-        ("Painted a fence in alpha", {"over": "yes"}, True),  # no word in common but the project
+        ("Another merge is finished", {"over": "yes"}, True),  # only a word that says little
+        ("Painted a fence in alpha", {"over": "yes"}, True),  # only the project in common
     ],
 )
 def test_what_is_surely_over_is_shown_once(first, store, tmp_path, text, over, stays):
@@ -140,6 +139,37 @@ def test_pages_from_before_the_carry_over_all_count(store, tmp_path):
     assert [i.text for i in carry.load(tmp_path / "pages")] == ["Newer", "Older"]
     second(store, tmp_path)
     assert [i.text for i in carry.load(tmp_path / "pages")] == ["Newer", "Older"]
+
+
+def test_a_model_does_not_overrule_github(store, tmp_path):
+    ref = Ref("acme/alpha", "T", URL, "open", 5)
+    github = FakeGitHub(Facts(known={("acme/alpha", 5): ref}, awaiting=[ref]))
+    add(store, ev(1, text="alpha PR #5 is ready, please merge"))
+    asks = says(note("Merge PR #5", "waiting on you"))
+    make(store, tmp_path, now=DAY1, github=github, notes=asks)
+    says_over = {"settled": {"settled_by": 1}, "over": {"over": "yes"}}
+    done = says(note("The merge of #5 is finished"))
+    for days in (2, 3):
+        result = second(store, tmp_path, days, 1500 * days, github=github, notes=done, **says_over)
+        [row] = pending(result)
+        assert (row["text"], row["probably_settled"]) == ("Merge PR #5", False)
+
+
+def test_earlier_items_stand_with_their_kind_and_none_found_means_none(first, store, tmp_path):
+    html = second(store, tmp_path).path.read_text()
+    waiting = html.split("<h2>")[1]
+    assert waiting.startswith("Waiting on you")
+    assert "From earlier pages" in waiting
+    assert "Merge PR #5" in waiting
+    assert "None found" not in waiting
+
+
+def test_earlier_items_are_not_joined_to_each_other():
+    rows = [Item("alpha", "open", t, "h", [], since="h", carried=True) for t in ("One", "Two")]
+    model = FakeModel(same={"same_as": 1})
+    items = []
+    carry.join(items, rows, model)
+    assert (len(items), model.asked) == (2, [])
 
 
 def test_github_s_own_items_are_asked_for_afresh(store, tmp_path):

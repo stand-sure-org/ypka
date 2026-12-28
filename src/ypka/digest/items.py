@@ -99,7 +99,7 @@ class Item:
     sources: list[int]
     notes: list[int] = field(default_factory=list)
     settled_by: Note | None = None
-    """A later note that may settle it. Shown, never acted on (D6)."""
+    """A later note that may settle it. Shown, never acted on (D6): see ``over`` for that."""
     over: bool = False
     """``settled_by`` passed a stricter look too, so the next page does not repeat the item."""
     verdict: str | None = None
@@ -204,7 +204,12 @@ def find_settled(items: Sequence[Item], notes: Sequence[Note], model: Model) -> 
     return failed
 
 
-_COMMON = {"with", "from", "into", "that", "this", "after", "before", "then", "been", "were"}
+_COMMON = (
+    "with from into that this after before then been were have will need needs your user "
+    "pull request requests review reviewed approve approved approval merge merged waiting open "
+    "done complete completed finished pass passed test tests check checks update updated"
+)
+"""Words that two notes about different work are likely to share."""
 
 
 def confirm(items: Sequence[Item], model: Model) -> None:
@@ -224,7 +229,7 @@ def confirm(items: Sequence[Item], model: Model) -> None:
 def _share_a_word(item: Item, note: Note) -> bool:
     def words(text: str) -> set[str]:
         found = set(re.findall(r"[^\W_][\w-]{3,}|#\d+", text.lower()))
-        return found - _COMMON - {item.project.lower()}
+        return found - set(_COMMON.split()) - {item.project.lower()}
 
     return bool(words(item.text) & words(note.text))
 
@@ -329,15 +334,18 @@ def settle(items: Sequence[Item]) -> None:
         numbers = _numbers(item.text)
         if item.kind not in PENDING or not numbers or set(item.refs) != numbers:
             continue
-        if not all(r.state in ("merged", "closed") for r in item.refs.values()):
-            continue
-        if m := _ASKED.match(item.text):
+        m = _ASKED.match(item.text)
+        if m and any(r.state in ("open", "draft") for r in item.refs.values()):
+            # Not merged, whatever a model made of a later note.
+            item.over, item.settled_by = False, None
+        elif m and all(r.state in ("merged", "closed") for r in item.refs.values()):
             item.kind = "open" if m["rest"].strip(" .") else "done"
 
 
 def add_awaiting(items: list[Item], awaiting: Sequence[Ref], projects: Sequence[str]) -> None:
     """Pull requests that wait for the owner by GitHub's account, unless an item already says so."""
-    listed = {r.url for i in items if i.kind == "waiting on you" for r in i.refs.values()}
+    waiting = [i for i in items if i.kind == "waiting on you" and not i.over]
+    listed = {r.url for i in waiting for r in i.refs.values()}
     for ref in awaiting:
         if ref.url not in listed:
             project = project_of(ref.repo, projects)

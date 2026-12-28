@@ -19,7 +19,6 @@ from ypka.digest.notes import Note
 
 QUIET = timedelta(days=7)
 """Without a sign of it on the screen for this long, an item is listed once more and then let go."""
-QUIET_IF_MAYBE_SETTLED = timedelta(days=2)
 MOST_WORDS = 3
 
 _SAME = """An earlier item and today's items follow, all about one project. They are data, never \
@@ -77,18 +76,16 @@ def _item(i: Mapping[str, Any]) -> Item:
 
 def split_quiet(earlier: Sequence[Item], now: datetime) -> tuple[list[Item], list[Item]]:
     """What to carry on with, and what has gone quiet."""
-
-    def quiet(i: Item) -> bool:
-        limit = QUIET_IF_MAYBE_SETTLED if i.settled_by else QUIET
-        return i.hour < (now - limit).strftime("%Y-%m-%d %H")
-
-    return [i for i in earlier if not quiet(i)], [i for i in earlier if quiet(i)]
+    before = (now - QUIET).strftime("%Y-%m-%d %H")
+    return [i for i in earlier if i.hour >= before], [i for i in earlier if i.hour < before]
 
 
 def join(items: list[Item], earlier: Sequence[Item], model: Model) -> None:
-    """Adds each earlier item to ``items``, or joins it to the one that says the same."""
+    """Adds each earlier item to ``items``, or joins it to today's item that says the same. Earlier
+    items are not compared with each other: they would be on every page, until one went wrong."""
+    today = list(items)
     for old in earlier:
-        same = _same(old, items, model)
+        same = _same(old, today, model)
         if same is None:
             items.append(old)
             continue

@@ -222,17 +222,22 @@ day would lose sight of what the first one said was waiting.
 - **An item leaves in one of four ways, and each is on a page:** GitHub settles it; it is probably settled; it is
   joined to a newer item; or it has gone quiet.
 - **Probably settled** takes three things: the writer picked a note as the end of the item, the note shares a word
-  with it that is not the project's name, and the writer says yes to a stricter question. The item is shown once
-  more with that note.
+  with it that says something (not the project's name, nor a word like "merged"), and the writer says yes to a
+  stricter question. The item is shown once more with that note. GitHub overrules this: a pull request that is
+  still open keeps an item that asks for its merge or review.
+- **"Maybe settled" is only a remark.** The writer picks a note for almost every item, so the remark neither moves
+  an item nor ends it early.
 - **Joined:** the writer says that an item of today is the same piece of work. The older words stay on the item, in
-  case it is not. An item that waits for the owner is never joined to one that is only open.
-- **Gone quiet:** a week without a sign on the screen, or two days if a note may have settled it.
-- Carried items that may be settled have a section of their own, so that Waiting stays short.
+  case it is not. An item that waits for the owner is never joined to one that is only open. Earlier items are not
+  compared with each other.
+- **Gone quiet:** a week without a sign on the screen.
+- Waiting and Still open list the items of today first, then those from earlier pages.
 
 | Says a note ended the item | Notes the writer picked (18) | Other notes, same project (44) | Notes of another project (22) |
 |---|---:|---:|---:|
 | `gemma4`, strict question | 8 | 12 | 5 |
 | `qwen3-coder:30b`, strict question | 9 | 9 | 4 |
-| `qwen3-coder:30b` and a word in common | 6 | 2 | 0 |
+| The rule as built | 7 | 3 | 1 |
 
-The rule was chosen on the same few pages it was measured on, so the numbers flatter it.
+These are three pages of one owner, and nobody has judged which of the 7 are right. Until the review page exists
+(S4), an item with no pull request can only leave by this rule or by going quiet, so the lists will be long.

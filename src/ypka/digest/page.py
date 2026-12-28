@@ -12,7 +12,7 @@ from html import escape
 
 from ypka.digest.config import OTHER
 from ypka.digest.group import PAGE_TITLE, Group
-from ypka.digest.items import PENDING, Item
+from ypka.digest.items import Item
 
 SECTIONS = (
     ("waiting on you", "Waiting on you"),
@@ -88,13 +88,13 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
     numbered = d.numbered()
     for kind, heading in SECTIONS:
         out.append(f"<h2>{heading}</h2>")
-        rows = [(n, i) for n, i in numbered if i.kind == kind and not _fading(i)]
+        rows = [(n, i) for n, i in numbered if i.kind == kind]
         if not rows:
             out.append(f"<p>{NONE}</p>")
-        out += _by_project(rows)
-    if fading := [(n, i) for n, i in numbered if _fading(i)]:
-        out.append("<h2>From earlier pages, maybe settled</h2>")
-        out += _by_project(fading)
+        out += _by_project([(n, i) for n, i in rows if not i.carried])
+        if earlier := [(n, i) for n, i in rows if i.carried]:
+            out.append("<p><strong>From earlier pages</strong></p>")
+            out += _by_project(earlier)
     if d.quiet:
         out.append("<h2>Gone quiet</h2><p>Pending, but with no sign for a week. Not repeated.</p>")
         rows = "".join(f"<li>{escape(i.project)}: {_text(i)}</li>" for i in d.quiet)
@@ -102,10 +102,6 @@ def render(d: Digest, tz: tzinfo | None = None) -> str:
     out += _coverage(d, tz)
     out.append("</body></html>\n")
     return "\n".join(out)
-
-
-def _fading(i: Item) -> bool:
-    return i.carried and i.settled_by is not None and i.kind in PENDING
 
 
 def _by_project(rows: Sequence[tuple[str, Item]]) -> list[str]:
@@ -129,8 +125,7 @@ def _row(number: str, i: Item) -> str:
         sure = "probably settled, not repeated;" if i.over else "maybe settled"
         doubt += f' <span class="doubt">{sure} at {s.hour[-2:]}:00: {escape(s.text)}</span>'
     if i.since:
-        what = "from an earlier page, " if i.carried else ""
-        doubt += f" <small>({what}since {escape(i.since)}:00)</small>"
+        doubt += f" <small>(since {escape(i.since)}:00)</small>"
     if i.was:
         words = "; ".join(f"“{escape(w)}”" for w in i.was)
         doubt += f" <small>Earlier: {words}</small>"
