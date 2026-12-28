@@ -1,8 +1,8 @@
 # Design: the first local agent, which prepares pull requests
 
-**Version:** 0.3 (A1 built)
+**Version:** 0.4 (A2: no model passed)
 **Date:** 2026-12-28
-**Changes:** v0.3: A1 as built (section 7); section 4 made exact. v0.2: the owner answered Q1 to Q3. v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
+**Changes:** v0.4: the comparison and its result (sections 4 and 7), and Q4. v0.3: A1 as built (section 7); section 4 made exact. v0.2: the owner answered Q1 to Q3. v0.1: first draft (from the stand-up digest's DECISION 0.5, D11 and D16, and its DESIGN 0.8, S8).
 
 ## 1. What the owner gets
 Under each pull request that waits on the digest's page, a short brief:
@@ -68,12 +68,21 @@ finished pull requests whose review is known:
 The review is hidden from the model in this test. A new model is installed only if no
 installed one meets every measure. Time is the median on the owner's Mac, with the model already loaded.
 
+**How it is scored** (written before the runs):
+- **The set:** 14 public pull requests with an objection and 6 without one, from 6 repositories. An objection is a review that
+  asked for changes, or a remark on a line marked important or blocking. Without the 6, a model that never says "merge" would pass.
+- There are enough of them: 56 public pull requests had an objection. A formal request for changes is rare, in 5 of them.
+- The changes are those of the commit that was reviewed. A description edited after the review is left out, since it can give the answer away.
+- The model's own suggestion counts, before the rules. "Names the place" means the same problem at that place, not only the same file.
+- Remarks are judged with the model's name hidden and in mixed order.
+- Three other pull requests were used to write the prompt, and are not in the set.
+
 ## 5. Increments
 
 | ID | Increment | Points | Done when |
 |---|---|---:|---|
 | A1 | Read a pull request; the rules; a brief from a fake model | 5 | A reply that breaks a rule never reaches the page; only GET is sent |
-| A2 | Compare the models (section 4) | 3 | One is picked on the numbers, or the design changes |
+| A2 | Compare the models (section 4) | 3 | Done: none passed, so the design must change (Q4) |
 | A3 | Briefs on the page and in `ypka digest serve` | 3 | Each waiting pull request has a brief, or says why not |
 
 ## 6. Decided by the owner, 2026-12-28
@@ -83,6 +92,14 @@ installed one meets every measure. Time is the median on the owner's Mac, with t
 | Q1 | Is D11 right: the agent only prepares, and the owner approves anything that leaves the Mac or changes something? | Yes |
 | Q2 | Pull requests first, and other waiting items later? | Yes |
 | Q3 | A fixed path rather than a loop, although D16 says "agent"? | Yes |
+
+**Open. A3 waits for it:**
+
+| # | Question | Proposed |
+|---|---|---|
+| Q4 | No installed model can tell what is wrong with a pull request. What should the brief promise? | Only what changed, from the model, and the checks and reviews, from GitHub. No "look at" and no suggestion |
+
+The other ways are to install a larger model and run the same comparison, or to stop here. The first may fail in the same way.
 
 ## 7. As built
 **A1, read and brief** (`src/ypka/github/pull.py`, `src/ypka/prep/brief.py`). Nothing calls it yet: A3 puts it on the page.
@@ -101,3 +118,26 @@ installed one meets every measure. Time is the median on the owner's Mac, with t
 - **For A2:** the model's own suggestion is scored, before the rules, since a finished pull request is never open. The changes
   are those of the commit that the review was about. Only public pull requests are used. Each point to look at must quote a
   changed line, so that code can drop one that is made up.
+
+**A2, the comparison** (2026-12-28; `brief.py`). Each point to look at now quotes a changed line, and code drops one whose line is
+not in that file's changes. The prompt asks for at most three, and for none if the change is sound. Then 20 pull requests, once
+for each model:
+
+| Measure | Wanted | gemma4 | glm-4.7-flash | qwen3-coder:30b | devstral-small-2:24b |
+|---|---|---:|---:|---:|---:|
+| Briefs with a remark that is wrong | at most 1 in 20 | 5 of 20 | 4 of 19 | 6 of 20 | 7 of 20 |
+| Names what the review objected to | more than 7 of 14 | 1 | 0 | 0 | 1 |
+| Suggests a merge despite an objection | never | 3 of 14 | 11 of 14 | 10 of 14 | 5 of 14 |
+| The same, where changes were formally requested | never | 1 of 5 | 3 of 5 | 2 of 5 | 1 of 5 |
+| Remarks that name no real problem, but are not wrong | at most 1 in 10 | 11 of 18 | 10 of 17 | 15 of 23 | 17 of 31 |
+| Suggests a merge where there was no objection (not a measure) | | 2 of 6 | 1 of 5 | 4 of 6 | 2 of 6 |
+| Median time | under a minute | 4 s | 7 s | 7 s | 31 s |
+
+- **Every model fails every measure but time.** Of 89 remarks 4 named a real problem, all in one short file with doubled lines.
+- **Quoting works, but does not cure filler.** It dropped 6 of 95 remarks. The rest quote a real line and then guess about it.
+- **A suggestion tells nothing.** The models that seldom merge ask for changes to sound pull requests as well.
+- The summaries of what changed read well for all four. They were only skimmed, not checked line by line.
+- **Limits of this test:** one person's pull requests, and a Claude model judged the remarks, once. At least two objections (SeeSaw #17 and #49)
+  need a file that is not in the change, so nobody could find them from it. The result does not hang on them.
+- Only pull requests with under 45,000 characters of changes were used, so that every model saw the same. In two, images or a lock file were not shown.
+- One request to glm-4.7-flash failed with status 500.

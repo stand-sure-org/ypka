@@ -43,8 +43,8 @@ class Six:
     def files(self, *rows):
         self.set("files", *rows)
 
-    def runs(self, *rows, status=200):
-        path = f"/repos/{REPO}/actions/runs?head_sha={SHA}&per_page=100"
+    def runs(self, *rows, status=200, page=1):
+        path = f"/repos/{REPO}/actions/runs?head_sha={SHA}&per_page=100&page={page}"
         rows = [{"status": "completed"} | r for r in rows]
         self.hub.answers[path] = (status, {"workflow_runs": rows})
 
@@ -107,6 +107,20 @@ def test_checks(six, runs, checks):
     assert bool(pull["failed"]) is (checks == "failed")
 
 
+def test_a_failed_check_on_the_second_page_counts(six):
+    six.runs(*[run(1, "success")] * 100)
+    six.runs(run(2, "failure"), page=2)
+    assert six.read()["checks"] == "failed"
+
+
+def test_checks_are_not_known_when_there_are_more_than_are_read(six, monkeypatch):
+    monkeypatch.setattr("ypka.github.pull.MAX_PAGES", 1)
+    six.runs(*[run(1, "success")] * 100)
+    pull = six.read()
+    assert pull["checks"] == "unknown"
+    assert "more" in pull["missing"]["checks"]
+
+
 def test_checks_that_cannot_be_read_are_not_known(six):
     six.runs(status=403)
     pull = six.read()
@@ -163,3 +177,11 @@ def test_a_change_that_github_does_not_show_is_marked(six):
     pull = six.read()
     assert [f["shown"] for f in pull["files"]] == [False, True, False, True]
     assert "4 of 5" in pull["missing"]["files"]
+
+
+def test_when_both_sorts_of_remarks_fail_both_reasons_are_kept(six):
+    six.set("comments", status=403)
+    six.hub.answers[f"/repos/{REPO}/issues/6/comments?per_page=100&page=1"] = (404, [])
+    why = six.read()["missing"]["remarks"]
+    assert "refused" in why
+    assert "not found" in why
