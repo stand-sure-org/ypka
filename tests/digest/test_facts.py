@@ -21,7 +21,8 @@ def test_names_states_and_what_awaits_review(hub):
     assert (ref.title, ref.state, ref.repo) == ("Fix it", "merged", "acme/beta")
     assert [r.title for r in facts.awaiting] == ["Next"]
     assert ("acme/beta", 9) not in facts.known
-    assert facts.problems == ["GitHub gave no answer about 1 pull request(s) or issue(s)."]
+    [problem] = facts.problems
+    assert "no answer about 1 pull request(s) or issue(s) (not found" in problem
 
 
 def test_nothing_to_look_up_still_asks_what_waits(hub):
@@ -37,8 +38,9 @@ def test_a_repository_that_cannot_be_read_is_a_problem(hub):
 
 
 def test_a_failure_is_a_problem_and_never_an_exception(hub):
-    [problem] = module(hub.base, env={}).facts([("acme/beta", 6)]).problems
-    assert "YPKA_GITHUB_TOKEN" in problem
+    problems = module(hub.base, env={}).facts([("acme/beta", 6)]).problems
+    assert len(problems) == 2  # the names, and what awaits review
+    assert all("YPKA_GITHUB_TOKEN is not set" in p for p in problems)
     broken = GitHubModule(["acme/beta"], [], ENV, ["/nowhere/python"])
     assert "GitHub could not be read" in broken.facts([]).problems[0]
 
@@ -54,3 +56,11 @@ def test_a_late_failure_keeps_what_was_answered(hub):
     facts = module(hub.base).facts([("acme/beta", 6)])
     assert ("acme/beta", 6) in facts.known
     assert "refused" in facts.problems[0]
+
+
+def test_an_early_failure_does_not_stop_the_other_question(hub):
+    hub.issue("acme/beta", 6, status=401)
+    hub.pulls("acme/beta", pull(7))
+    facts = module(hub.base).facts([("acme/beta", 6)])
+    assert len(facts.awaiting) == 1
+    assert len(facts.problems) == 1

@@ -6,11 +6,10 @@ import os
 from typing import Annotated, TypedDict
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ypka.github.api import BASE, Fact, GitHub, SignIn
+from ypka.github.api import BASE, Fact, GitHub
 
 
 class RefIn(TypedDict):
@@ -24,7 +23,7 @@ class Found(TypedDict):
 
 class Waiting(TypedDict):
     pulls: list[Fact]
-    unread: list[str]
+    unread: dict[str, str]
 
 
 Refs = Annotated[list[RefIn], Field(max_length=200)]
@@ -42,20 +41,15 @@ def build(github: GitHub) -> MCPServer:
     @server.tool(annotations=READS)
     def look_up(refs: Refs) -> Found:
         """Title and state (open, draft, merged, closed) of pull requests and issues, each named
-        by repo ("owner/name") and number. "unknown" means GitHub gave no answer."""
-        try:
-            return Found(items=github.look_up([(r["repo"], r["number"]) for r in refs]))
-        except (SignIn, ValueError) as exc:
-            raise ToolError(str(exc)) from None
+        by repo ("owner/name") and number. "unknown" means GitHub gave no answer, and
+        "why" says what happened."""
+        return Found(items=github.look_up([(r["repo"], r["number"]) for r in refs]))
 
     @server.tool(annotations=READS)
     def awaiting_review(repos: Repos, ignore_authors: list[str] | None = None) -> Waiting:
         """Open pull requests that are not drafts, in the given repositories ("owner/name").
-        "unread" lists the repositories that could not be read."""
-        try:
-            pulls, unread = github.awaiting_review(repos, ignore_authors or [])
-        except (SignIn, ValueError) as exc:
-            raise ToolError(str(exc)) from None
+        "unread" says why, for each repository that could not be read."""
+        pulls, unread = github.awaiting_review(repos, ignore_authors or [])
         return Waiting(pulls=pulls, unread=unread)
 
     return server

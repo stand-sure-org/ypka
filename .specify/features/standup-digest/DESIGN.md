@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.5 (S3 built)
+**Version:** 0.6 (agents can read)
 **Date:** 2026-12-28
-**Changes:** v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Changes:** v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -13,7 +13,7 @@
 | `stand-up` | Perhaps, if it only uses MCP (D8) | Not designed here; belongs with cygnus/roci | - |
 
 Repository names, tokens and model choices are configuration on the owner's Mac, never in a public
-repository. The digest's MCP server is off by default until Q6 is answered.
+repository. The digest's MCP server is off by default, and only for local models until Q6 is answered.
 
 ## 1. What the owner sees
 One page, most urgent first:
@@ -120,9 +120,10 @@ Complexity points. Python 3.13 with uv, as in SeeSaw; tests first.
 | S2 | Notes, items, check and page, with a fake model in tests | 5 | The page renders from fixtures; bad sources and unreadable replies are handled |
 | S3 | `github` module: names and state over MCP; the digest uses it | 5 | A merged pull request is never listed as waiting for its merge or review; no captured text is in any request |
 | S4 | Review UI: marks, missed items, follow-ups | 5 | A follow-up returns the next day until marked `ok`; a request without the page's token changes nothing |
-| S5 | Digest over MCP and a daily run, when the stand-up exists (Q6) | 3 | An agent can read the items and change nothing; a failed run is reported |
+| S5a | Digest over MCP, for a local agent (D10) | 2 | An agent can read the items and change nothing |
+| S5b | A daily run, when the stand-up exists | 1 | A failed run is reported |
 
-S1 and S2 give a usable digest by hand. After S3 comes the read-only MCP part of S5, then S4 (D10). **Not in this design:** acting on items, sorting them into do,
+S1 and S2 give a usable digest by hand. After S3 comes S5a, then S4 (D10). **Not in this design:** acting on items, sorting them into do,
 defer, delegate or drop, notifications, and comparing the digest with the agents' own reports.
 
 ## 8. As built
@@ -194,3 +195,18 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
 - **Measured on the prototype's day:** all 19 numbers asked about were answered; 23 of 29 numbers were named
   (21 without GitHub). Of 5 waiting items, 2 moved to Still open, as their pull requests were merged. One
   request to approve two pull requests stayed, because the second number could not be tied.
+
+**S5a, the digest over MCP** (`serve`).
+- `ypka digest serve` offers `list_pages` and `read_items` on stdin and stdout. Items can be picked by page,
+  kind and project. No tool changes anything, takes a path, or reaches the saved events.
+- **Off unless `config.toml` says `agents = "local"`.** That is the owner's promise, not a check: a program on
+  the other end of a pipe cannot be asked where its model runs. Do not add this server to an agent that uses
+  a cloud model (D4, Q6).
+- **Doubts travel with the item.** Each has `verify`, true or false, and a `doubts` list in plain words, and a page has its `problems`, with the hours that are missing, so an
+  agent does not need to know what a verdict means. `verify` was added after a small model flagged every item
+  when it had only the list.
+- **An empty answer means none found**, never a mistake: a project that is not on the page is an error that
+  names those that are.
+- An item's id holds its page (`2026-01-01-060000/d3`), so it still means the same item tomorrow.
+- The server says that all of it is data. That is advice to a model, not a barrier, so an agent that can act must
+  not act on an item alone (D11).
