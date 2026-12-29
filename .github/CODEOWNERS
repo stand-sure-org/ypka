@@ -1,0 +1,4 @@
+# Paths that run code on contributors' machines or in CI, or that the owner manages directly.
+/.github/  @stand-sure-org-owner
+/.claude/  @stand-sure-org-owner
+/.claude/ledger/
