@@ -1,8 +1,8 @@
 # Design: email triage and the shared learner
 
-**Version:** 0.2
+**Version:** 0.3
 **Date:** 2026-12-29
-**Changes:** v0.2: where SeeSaw allows this reading, and how the test session works (section 5; from SPEC 0.4). v0.1: first version, from DECISION 0.1 and SPEC 0.1.
+**Changes:** v0.3: which addresses in a title are an account's (section 5), after the session of 2026-12-29 showed the first rule wrong. v0.2: where SeeSaw allows this reading, and how the test session works (section 5; from SPEC 0.4). v0.1: first version, from DECISION 0.1 and SPEC 0.1.
 
 ## 1. Parts
 
@@ -78,6 +78,10 @@ code as `seesaw-consumer`: `recent` and `get` were tried on 2026-12-29 and answe
 A request returns at most 50 items and its times are whole seconds, so page with `until`, one second of overlap, and drop repeats. Page text is short, so messages are matched on title and time.
 There is no useful exposure history yet, only what comes from now on.
 Times come from the payload's `ts_ms`; the memo's is up to 5 seconds later. Mail.app and Proton's app give almost no exposure (D12), so a missing value means "not known", never "not seen".
+
+**Whose title it is.** Gmail's title has the address of the login. The index names accounts by an id only, so an account answers to every address with at least 1% of its sent mail (the share of FR-028).
+The first rule took only the most used one, which need not be the login. An address that two accounts have goes to the one that sends most of its mail from it, or else to neither.
+**Known limit:** if an account often sends as the login of a mailbox that is not read, that mailbox's titles pass for its own, and a message with the same subject is matched wrongly.
 
 **Allowed by SeeSaw as it is.** Its `contracts/README.md` ("Schaumbett's service") lets `seesaw-consumer` ask `schaumbett.v1.>`, and names `recent` and `get`. Its
 capture-gate DESIGN 9.2, which FR-040 there refers to for permissions, says the same, and so do Schaumbett's FR-064 and FR-065. No new permission, route or restart is needed.

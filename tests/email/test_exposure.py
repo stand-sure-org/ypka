@@ -32,7 +32,7 @@ def other(at):
 
 
 def mail(key, subject, arrived=0, thread=None, own=ME):
-    return Message(key, thread or key, own, subject, arrived)
+    return Message(key, thread or key, frozenset({own}), subject, arrived)
 
 
 LUNCH = mail("m1", "Lunch on Friday")
@@ -165,39 +165,50 @@ def sent(*senders, account="A"):
     return [stored(100 + n, s, account, sent=True) for n, s in enumerate(senders)]
 
 
-def test_an_accounts_address_is_the_one_most_of_its_sent_mail_is_from():
-    got = received(
-        [
-            stored(1),
-            *sent("Me@Example.com", ME, "alias@example.org"),
-            stored(4, account="B"),
-            *sent("you@example.net", account="B"),
-        ]
-    )
-    assert [(m.key, m.arrived, m.address) for m in got] == [
-        ("1", 1, ME),
-        ("4", 4, "you@example.net"),
-    ]
+def titled(address, at=60):
+    return Sighting("s", at, "Google Chrome", GMAIL, f"Lunch - {address} - Gmail")
 
 
-@pytest.mark.parametrize(
-    "senders", [(), (ME, "alias@example.org")], ids=["nothing sent", "no majority"]
-)
-def test_an_account_whose_address_is_not_clear_matches_nothing(senders):
-    got = match([gmail(10, "Lunch")], received([stored(1), *sent(*senders)]))
+def test_an_account_answers_to_each_address_it_sends_from():
+    """Gmail's title has the address of the login, and the owner may send mostly from another."""
+    mine = received([stored(1), *sent("Me@Work.example", "me@work.example", ME)])
+    assert mine[0].addresses == {"me@work.example", ME}
+    assert keys([titled(ME)], mine) == keys([titled("me@work.example")], mine) == ["1"]
+
+
+def test_an_account_that_sent_nothing_matches_nothing():
+    got = match([gmail(10, "Lunch")], received([stored(1)]))
     assert (got.matches, got.other_account) == ((), 1)
 
 
-def test_two_accounts_with_one_address_match_nothing():
-    both = [stored(1), *sent(ME), stored(2, account="B"), *sent(ME, account="B")]
-    assert {m.address for m in received(both)} == {""}
-
-
-def test_a_stray_sender_does_not_lend_its_account_another_ones_titles():
-    mine = received([stored(1), *sent(ME, ME, "me@work.example")])
-    seen = Sighting("s", 60, "Google Chrome", GMAIL, "Lunch - me@work.example - Gmail")
-    got = match([seen], mine)
+def test_a_rare_sender_does_not_lend_its_account_another_ones_titles():
+    mine = received([stored(1), *sent(*[ME] * 100, "me@work.example")])
+    got = match([titled("me@work.example", at=300)], mine)
     assert (got.matches, got.other_account) == ((), 1)
+
+
+def test_known_limit_a_mailbox_that_is_not_read_can_lend_its_titles():
+    """If an account often sends as the login of a mailbox that is not read, that one's titles pass
+    for its own, and a message with the same subject is matched wrongly (DESIGN 5)."""
+    mine = received([stored(1), *sent(ME, ME, "me@unread.example")])
+    assert keys([titled("me@unread.example")], mine) == ["1"]
+
+
+def test_an_address_belongs_to_the_account_that_sends_most_of_its_mail_from_it():
+    """Mail.app can keep copies of one account's sent mail in the other."""
+    you = "you@example.net"
+    a = [stored(1), *sent(ME, ME, you)]
+    b = [stored(2, account="B"), *sent(you, you, account="B")]
+    assert [m.addresses for m in received(a + b)] == [{ME}, {you}]
+
+
+def test_an_address_that_two_accounts_claim_alike_is_neithers():
+    main = [stored(1), *sent(ME), stored(2, account="B"), *sent(ME, account="B")]
+    assert {m.addresses for m in received(main)} == {frozenset()}
+    alias = "alias@example.org"
+    a = [stored(1), *sent(ME, ME, alias)]
+    b = [stored(2, account="B"), *sent("you@example.net", "you@example.net", alias, account="B")]
+    assert [m.addresses for m in received(a + b)] == [{ME}, {"you@example.net"}]
 
 
 @pytest.mark.parametrize("none", [0, -1])

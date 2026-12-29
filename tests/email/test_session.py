@@ -324,7 +324,7 @@ def test_a_perfect_session_passes(tmp_path):
         for x in lines(path)
         if x["what"] == "did"
     ]
-    mail = [Message(k, k, ME, WORDS[n], 0) for n, k in KEYS.items()]
+    mail = [Message(k, k, frozenset({ME}), WORDS[n], 0) for n, k in KEYS.items()]
     out = result(path, sights, mail)
     assert out["passes"] is True
     assert (out["right"], out["wrong"], out["missed"]) == (20, 0, 0)
