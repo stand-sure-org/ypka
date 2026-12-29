@@ -262,14 +262,16 @@ These are three pages of one owner, and nobody has judged which of the 7 are rig
   model nor GitHub finishes it. If its pull request is merged, it is under Still open with that state beside it.
 - **An item keeps one key**, the page and id where it was first shown, whatever its id on later pages. So a mark on an
   older page counts, and so does one made while a page is being written. The latest mark decides. When an
-  item is joined to a newer one, the newer one takes over the key of the first; a mark that is then set on the old page
-  of a second one does not end the joined item.
+  item is joined to a newer one, the newer one takes over its key. One that takes in two gets a key of its own, so that a
+  mark on one of them does not end the other.
+- **A follow-up that no page holds any more**, because its page is gone or cannot be read, is said once at the top.
 - **Marks hold no words** (Q4): page, id, key, verdict, when it was made and when the item was first shown. They are in
   `marks.db`, owner-only, and are kept when the pages go. They are not written into the pages, whose 30 days they would lengthen.
 - **Something missed** is a count for each page, not words. The list of pages shows the figures of section 6.
 - If the marks cannot be read, the page says so, and what the last page showed as a follow-up still returns.
 - **Who can reach it.** A loopback port is open to every program and web site on this Mac, unlike the files. So reading
-  takes a cookie, which a link gives once; a used link in a history or a capture is worth nothing. A change also takes a token that only the page
+  takes a cookie, which a link gives once; a used link in a history or a capture is worth nothing. A browser sends a
+  cookie to every port of a host, so this one is bound to a random path that no other server knows. A change also takes a token that only the page
   holds, and the right `Host`, `Origin` and `Sec-Fetch-Site`. There is no script on the page.
 - The buttons are put into the saved page, not drawn anew: its JSON does not have all that the page shows. All text on
   the page is escaped, so none of it can look like an item.

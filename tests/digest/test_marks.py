@@ -217,3 +217,40 @@ def test_a_page_from_before_the_marks_still_works(store, tmp_path, marks):
     marks.set(old.path.stem, done, f"{old.path.stem}/{done}", FOLLOW, 1)
     left = sorted(i["text"] for i in pending(second(store, tmp_path)))
     assert left == ["Fix the gate", "Install it"]
+
+
+def test_a_mark_on_one_of_two_joined_items_does_not_end_the_other(store, tmp_path, marks):
+    old = first(store, tmp_path, note("Fix auth", "open"), note("Fix login", "open"))
+    today = says(note("Fix auth and login", "open"))
+    second(store, tmp_path, notes=today, same={"same_as": 1})
+    mark(marks, old, "Fix auth", OK)
+    third = second(store, tmp_path, 2, 3000)
+    assert [i["text"] for i in pending(third)] == ["Fix auth and login"]
+    mark(marks, third, "Fix auth and login", OK)
+    assert pending(second(store, tmp_path, 3, 4500)) == []
+
+
+@pytest.mark.parametrize("how", ["gone", "broken"])
+def test_a_follow_up_whose_page_is_lost_is_said_once(how, store, tmp_path, marks):
+    old = first(store, tmp_path, note("Install it", "done"))
+    second(store, tmp_path)
+    mark(marks, old, "Install it", FOLLOW)
+    path = old.path.with_suffix(".json")
+    if how == "gone":
+        path.unlink()
+    else:
+        path.write_text("{")
+    said = [
+        sum(
+            "asked to follow up" in p
+            for p in page(second(store, tmp_path, d, 1500 * d))["problems"]
+        )
+        for d in (2, 3)
+    ]
+    assert said == [1, 0]
+
+
+def test_a_stray_file_is_not_a_page(store, tmp_path, marks):
+    first(store, tmp_path, note("Fix the gate", "open"))
+    (tmp_path / "pages/zzz.json").write_text('{"items": [], "gone_quiet": []}')
+    assert [i["text"] for i in pending(second(store, tmp_path))] == ["Fix the gate"]

@@ -26,9 +26,12 @@ class Browser:
         self.cookie = None
 
     def ask(self, method, path, form=None, **headers):
-        """Header names with ``_`` for ``-``; None leaves one out."""
+        """Below the mount, unless the path is a link. Header names have ``_`` for ``-``, and
+        None leaves one out."""
         given = {"Cookie": self.cookie, "Host": self.server.origin.removeprefix("http://")}
         body = None
+        if not path.startswith(("/open/", "//")):
+            path = self.server.mount + path
         if form is not None:
             body = form if isinstance(form, bytes) else urlencode(form).encode()
             given |= {"Origin": self.server.origin, "Sec-Fetch-Site": "same-origin"}
@@ -96,11 +99,34 @@ def test_the_link_opens_the_newest_page_and_works_once(server):
     b = Browser(server)
     link = server.link.removeprefix(server.origin)
     reply = b.open()
-    assert (reply.status, reply.headers["Location"]) == (303, f"/page/{NAME}")
-    assert "HttpOnly; SameSite=Strict" in reply.headers["Set-Cookie"]
+    assert (reply.status, reply.headers["Location"]) == (303, f"{server.mount}/page/{NAME}")
+    assert f"Path={server.mount}/; HttpOnly; SameSite=Strict" in reply.headers["Set-Cookie"]
     assert b.get().status == 200
     again = Browser(server).ask("GET", link)
     assert (again.status, again.headers["Set-Cookie"]) == (403, None)
+
+
+def test_two_requests_at_once_cannot_both_use_the_link(server):
+    """The second waits for the first, whichever asked first."""
+    key = server.link.split("/open/")[1]
+    with server._once:
+        got = []
+        threads = [
+            threading.Thread(target=lambda: got.append(server.redeem(key))) for _ in range(5)
+        ]
+        for t in threads:
+            t.start()
+        assert got == []
+    for t in threads:
+        t.join()
+    assert sorted(got) == [False] * 4 + [True]
+
+
+def test_nothing_is_served_outside_the_mount(browser):
+    """So the cookie, which is only sent below it, never reaches another port's server."""
+    reply = browser.ask("GET", f"//page/{NAME}")
+    assert reply.status == 404
+    assert "gate" not in reply.text
 
 
 def test_it_listens_on_loopback_only(server):
@@ -108,7 +134,7 @@ def test_it_listens_on_loopback_only(server):
 
 
 @pytest.mark.parametrize("path", ["/", f"/page/{NAME}"])
-@pytest.mark.parametrize("cookie", [None, "ypka-1=x", "bad cookie;;=\\"])
+@pytest.mark.parametrize("cookie", [None, "ypka=x", "bad cookie;;=\\"])
 def test_nothing_is_shown_without_the_cookie(server, path, cookie):
     b = Browser(server)
     b.cookie = cookie
@@ -119,7 +145,7 @@ def test_nothing_is_shown_without_the_cookie(server, path, cookie):
 
 def test_each_item_gets_three_buttons_and_text_makes_none(browser):
     page = browser.get().text
-    assert page.count('action="/mark"') == 2
+    assert page.count(f'action="{browser.server.mount}/mark"') == 2
     assert page.count('name="verdict"') == 6
     assert "<script" not in page
     assert "OK, dealt with" in page
@@ -128,7 +154,10 @@ def test_each_item_gets_three_buttons_and_text_makes_none(browser):
 
 def test_a_mark_is_saved_shown_and_taken_back(browser, marked):
     reply = browser.mark("d2", FOLLOW)
-    assert (reply.status, reply.headers["Location"]) == (303, f"/page/{NAME}#d2")
+    assert (reply.status, reply.headers["Location"]) == (
+        303,
+        f"{browser.server.mount}/page/{NAME}#d2",
+    )
     assert marked() == {"d2": FOLLOW}
     page = browser.get().text
     assert '<button name="verdict" value="none" aria-pressed="true">Follow up</button>' in page
@@ -139,7 +168,8 @@ def test_a_mark_is_saved_shown_and_taken_back(browser, marked):
 
 def test_missed_things_are_counted(browser):
     form = {"token": browser.server.token, "page": NAME, "change": "more"}
-    assert browser.ask("POST", "/missed", form).headers["Location"] == f"/page/{NAME}#missed"
+    where = browser.ask("POST", "/missed", form).headers["Location"]
+    assert where == f"{browser.server.mount}/page/{NAME}#missed"
     assert "should have had: 1." in browser.get().text
     browser.ask("POST", "/missed", form | {"change": "fewer"})
     assert "should have had: 0." in browser.get().text
@@ -148,7 +178,10 @@ def test_missed_things_are_counted(browser):
 def test_the_list_names_pages_and_the_score(browser):
     browser.mark("d1", "wrong")
     page = browser.get("/").text
-    assert f'<a href="/page/{NAME}">2026-01-02 06:05</a>: 2 items, 1 marked' in page
+    assert (
+        f'<a href="{browser.server.mount}/page/{NAME}">2026-01-02 06:05</a>: 2 items, 1 marked'
+        in page
+    )
     assert "1 items marked on 1 pages, 1 of them wrong" in page
 
 

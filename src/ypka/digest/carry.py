@@ -48,11 +48,11 @@ def load(pages: Path, marks: Mapping[str, str] | None) -> tuple[list[Item], list
     seen: set[str] = set()
     last_read = False
     follow_ups = {key for key, verdict in (marks or {}).items() if verdict == FOLLOW}
-    for path in sorted(pages.glob("*.json"), reverse=True) if pages.is_dir() else ():
+    for name in saved.names(pages):
         if last_read and follow_ups <= seen:
             break
         try:
-            doc = json.loads(path.read_text())
+            doc = json.loads((pages / f"{name}.json").read_text())
             rows = list(doc["items"])
         except (OSError, ValueError, KeyError, TypeError):
             if last_read:
@@ -63,7 +63,7 @@ def load(pages: Path, marks: Mapping[str, str] | None) -> tuple[list[Item], list
         here = set()
         for i in rows:
             try:
-                key = saved.key_of(path.stem, i)
+                key = saved.key_of(name, i)
                 if key in seen:
                     continue
                 here.add(key)
@@ -79,6 +79,24 @@ def load(pages: Path, marks: Mapping[str, str] | None) -> tuple[list[Item], list
         seen |= here
         last_read = last_read or "gone_quiet" in doc
     return out, problems
+
+
+def lost(
+    pages: Path, marks: Mapping[str, str] | None, loaded: Sequence[Item]
+) -> tuple[int, list[str]]:
+    """Follow-ups that no page holds any more: how many no page has said so of yet, and the keys of
+    all. A page is gone after 30 days, or cannot be read."""
+    found = {i.key for i in loaded}
+    keys = [k for k, verdict in (marks or {}).items() if verdict == FOLLOW and k not in found]
+    said: object = None
+    for name in saved.names(pages):
+        try:
+            said = saved.load(pages, name).get("lost_follow_ups")
+        except saved.NotAPage:
+            continue
+        break
+    told = said if isinstance(said, list) else []
+    return sum(k not in told for k in keys), keys
 
 
 def _still_pending(i: Mapping[str, Any]) -> bool:
@@ -125,6 +143,7 @@ def join(items: list[Item], earlier: Sequence[Item], model: Model) -> None:
     """Adds each earlier item to ``items``, or joins it to today's item that says the same. Earlier
     items are not compared with each other: they would be on every page, until one went wrong."""
     today = list(items)
+    joined: set[int] = set()
     for old in earlier:
         # A follow-up stays as the owner marked it, whatever a model thinks it is the same as.
         same = None if old.follow_up else _same(old, today, model)
@@ -132,7 +151,9 @@ def join(items: list[Item], earlier: Sequence[Item], model: Model) -> None:
             items.append(old)
             continue
         same.since = min(same.since or same.hour, old.since)
-        same.key = same.key or old.key
+        # One that took in two is neither: a mark on one of them must not end the other with it.
+        same.key = "" if id(same) in joined else old.key
+        joined.add(id(same))
         words = [w for w in (old.text, *old.was) if w != same.text and w not in same.was]
         same.was += words[: MOST_WORDS - len(same.was)]
         for num, ref in old.refs.items():

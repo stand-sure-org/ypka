@@ -59,6 +59,9 @@ def make(
     pages = directory / "pages"
     marked = marks.latest(directory)
     loaded, unread = carry.load(pages, marked)
+    lost, all_lost = carry.lost(pages, marked, loaded)
+    if lost:
+        unread.append(f"{lost} thing(s) you asked to follow up are on no page that can be read.")
     if marked is None:
         unread.append("Your marks could not be read, so what you marked may be on this page again.")
     earlier, quiet = carry.split_quiet(loaded, now.astimezone(tz))
@@ -112,7 +115,9 @@ def make(
         briefs=written,
     )
     path = pages / f"{digest.made:%Y-%m-%d-%H%M%S}.html"
-    _write({path: render(digest, tz), path.with_suffix(".json"): _record(digest, path.stem)})
+    _write(
+        {path: render(digest, tz), path.with_suffix(".json"): _record(digest, path.stem, all_lost)}
+    )
     held = {i for g in noted.failed for i in g.event_ids}
     used = [e.id for e in events if e.id not in held]
     store.delete(used)
@@ -137,7 +142,7 @@ def _problems(failed: Sequence[Group], merged: items.Merged, unsettled: int) -> 
     return out
 
 
-def _record(d: Digest, page: str) -> str:
+def _record(d: Digest, page: str, lost: Sequence[str]) -> str:
     """The items as data, for the review pass and for agents. No captured line is in it."""
     rows: list[dict[str, Any]] = [
         {
@@ -175,6 +180,7 @@ def _record(d: Digest, page: str) -> str:
         "end_ms": d.end_ms,
         "problems": list(d.problems),
         "gaps": d.gaps,
+        "lost_follow_ups": list(lost),
         "gone_quiet": [i.text for i in d.quiet],
         "attention": attention.record(d.attention),
         "items": rows,
