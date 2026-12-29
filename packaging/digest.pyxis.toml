@@ -1,0 +1,18 @@
+# The daily digest as a signed app: it collects every hour and writes one page a day (DECISION D19).
+# Installed and removed by deploy/app.sh digest. It runs a pinned release, never a checkout.
+
+[app]
+id = "org.stand-sure.ypka-digest"
+name = "ypka Daily Digest"
+arguments = ["~/.local/share/ypka-digest/current/.venv/bin/ypka", "digest", "daily", "--at", "07:00", "--through", "/opt/homebrew/bin/fnox exec --"]
+
+[launchd]
+label = "org.stand-sure.ypka-digest"
+working_directory = "/"
+log_path = "~/Library/Logs/ypka-digest.log"
+# At login and on every hour. An hour that passes in sleep is made up for on waking.
+run_at_load = true
+umask = 0o077
+
+[launchd.start_calendar_interval]
+minute = 0

@@ -4,6 +4,7 @@ import pytest
 
 from tests.digest.fakes import FakeModel
 from ypka import cli
+from ypka.digest.daily import BUSY
 from ypka.digest.model import ModelDown
 from ypka.digest.store import Store, locked
 
@@ -41,7 +42,7 @@ def test_collect_refuses_another_machine(monkeypatch):
 
 def test_collect_refuses_a_second_run(directory):
     with locked(directory):
-        assert cli.main(["digest", "collect"]) == 2
+        assert cli.main(["digest", "collect"]) == BUSY
 
 
 def test_collect_gives_up_soon_when_nats_is_down(monkeypatch, capsys):
@@ -120,7 +121,7 @@ def test_page_refuses_a_model_elsewhere(directory, ready, monkeypatch):
 
 def test_page_refuses_a_second_run(ready, directory):
     with locked(directory):
-        assert cli.main(["digest", "page"]) == 2
+        assert cli.main(["digest", "page"]) == BUSY
 
 
 def test_digest_alone_collects_and_writes_the_page(ready, directory, monkeypatch, capsys):
@@ -155,3 +156,45 @@ def test_digest_alone_stops_if_it_cannot_collect(ready, directory, monkeypatch):
     monkeypatch.setenv("SEESAW_NATS_URL", "nats://127.0.0.1:1")
     assert cli.main(["digest"]) == 1
     assert not (directory / "pages").exists()
+
+
+def test_what_a_collect_lost_is_on_the_next_page_and_only_there(
+    ready, directory, monkeypatch, capsys
+):
+    async def collect(*args):
+        return Counter({"lost": 3}), 4
+
+    monkeypatch.setattr(cli, "_collect", collect)
+    assert cli.main(["digest", "collect"]) == 1
+    assert cli.main(["digest", "page"]) == 0
+    [page] = (directory / "pages").glob("*.html")
+    assert "3 memo(s) could not be saved" in page.read_text()
+    assert "4 event(s)" in page.read_text()
+    store = Store(directory)
+    assert store.problems() == []
+    store.close()
+
+
+def test_a_page_that_fails_keeps_what_was_lost(ready, directory, monkeypatch):
+    store = Store(directory)
+    store.report("3 memo(s) could not be saved.")
+    model = Verified(notes=ModelDown("Ollama is not answering"))
+    monkeypatch.setattr(cli, "Ollama", lambda url, name: model)
+    assert cli.main(["digest", "page"]) == 1
+    assert store.problems() == ["3 memo(s) could not be saved."]
+    store.close()
+
+
+def test_daily_runs_our_own_digest_through_the_secret_tool(directory, monkeypatch):
+    seen = {}
+
+    def tick(where, digest, *, now, at, run, notify):
+        seen.update(where=where, digest=digest, at=at)
+        return 0
+
+    monkeypatch.setattr(cli.daily, "tick", tick)
+    monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
+    assert cli.main(["digest", "daily", "--at", "06:30", "--through", "/x/fnox exec --"]) == 0
+    assert seen["digest"] == ["/x/fnox", "exec", "--", cli.daily.own_command(), "digest"]
+    assert (seen["at"].hour, seen["at"].minute) == (6, 30)
+    assert seen["where"] == directory

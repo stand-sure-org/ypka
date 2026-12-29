@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.9 (review pass)
+**Version:** 0.10 (daily run)
 **Date:** 2026-12-29
-**Changes:** v0.9 (from DECISION 0.8): S4 as built (section 8). v0.8 (from DECISION 0.5): S7 as built, and three repairs to S3 and S6 (section 8). v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Changes:** v0.10 (from DECISION 0.10): S5b as built (section 8); S8 has its design. v0.9 (from DECISION 0.8): S4 as built (section 8). v0.8 (from DECISION 0.5): S7 as built, and three repairs to S3 and S6 (section 8). v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -122,10 +122,10 @@ Complexity points. Python 3.13 with uv, as in SeeSaw; tests first.
 | S3 | `github` module: names and state over MCP; the digest uses it | 5 | A merged pull request is never listed as waiting for its merge or review; no captured text is in any request |
 | S4 | Review UI: marks, missed items, follow-ups | 5 | A follow-up returns the next day until marked `ok`; a request without the page's token changes nothing |
 | S5a | Digest over MCP, for a local agent (D10) | 2 | An agent can read the items and change nothing |
-| S5b | A daily run, when the stand-up exists | 1 | A failed run is reported |
+| S5b | A daily run (D19) | 3 | A failed run is reported |
 | S6 | Carry-over of pending work (D14) | 3 | A pending item is on every page until it is settled or named as gone quiet |
 | S7 | Needs attention on GitHub (D15) | 3 | A new serious alert or failing main branch is on the next page; old ones are a count |
-| S8 | The first local agent (D16, D11); needs a design of its own | ? | - |
+| S8 | The first local agent (D16, D11) | - | See [its design](../prep-agent/DESIGN.md) |
 
 S1 and S2 give a usable digest by hand. After S3 comes S5a (D10), then S6, S7 and S8, then S4. **Not in this design:** acting on items, sorting them into do,
 defer, delegate or drop, notifications, and comparing the digest with the agents' own reports.
@@ -214,6 +214,21 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
 - An item's id holds its page (`2026-01-01-060000/d3`), so it still means the same item tomorrow.
 - The server says that all of it is data. That is advice to a model, not a barrier, so an agent that can act must
   not act on an item alone (D11).
+
+**S5b, the daily run** (`daily`; `packaging/digest.pyxis.toml`, `deploy/app.sh`).
+- launchd starts `ypka digest daily` every hour. **It collects each time, and writes a page if none was made since 07:00.**
+  One run a day would lose memos: SeeSaw drops them after 24 hours, so a Mac that sleeps until nine loses two hours
+  of the day before. An hour that passes in sleep is made up for on waking.
+- So captured text is in the saved events for up to a day, instead of only in SeeSaw. The limit of 48 hours stays.
+- A page made by hand after 07:00 is that day's page. One that fails is tried again the next hour.
+- **Two failures in a row are reported** in a macOS notification, and then once in 24 failures until a run succeeds. Its words are fixed. A single
+  failure is only in the log, since the next hour mends it and nothing is lost meanwhile.
+- `daily` holds no secrets. It starts each half through the owner's secret tool, so it also notices when that tool fails,
+  and it ends a half that hangs. Another run in progress is not a failure.
+- What a collect lost is kept, as a count, until a page has said it.
+- The log has counts and paths. Of an unexpected error it has the place in the code, not the words.
+- **Known limits.** If macOS does not allow the notification, or the job does not start at all, nothing says so. A Mac that is
+  off or asleep for a day loses what is over 24 hours old; the page names those hours.
 
 **S6, carry-over** (`carry`). A page covers only the time since the last one, so without this a second page in a
 day would lose sight of what the first one said was waiting.
