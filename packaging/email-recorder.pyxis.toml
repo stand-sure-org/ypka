@@ -1,0 +1,16 @@
+# The email recorder as a signed app: one look at Mail.app's index every 5 minutes (FR-025).
+# Installed and removed by deploy/email-recorder.sh. It runs a pinned release, never a checkout.
+
+[app]
+id = "org.stand-sure.ypka-email-recorder"
+name = "ypka Email Recorder"
+arguments = ["~/.local/share/ypka-recorder/current/.venv/bin/python", "-m", "ypka.email.snapshots", "take"]
+
+[launchd]
+label = "org.stand-sure.ypka-email-recorder"
+working_directory = "~/.local/share/ypka-recorder"
+log_path = "~/Library/Logs/ypka-email-recorder.log"
+run_at_load = true
+start_interval = 300
+process_type = "Background"
+umask = 0o077
