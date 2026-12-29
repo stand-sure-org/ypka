@@ -49,7 +49,10 @@ def _reply_times(mail: list[Message]) -> dict[int, int]:
             continue
         before = [m for ref in reply.refs if (m := received.get(ref))]
         if before:
-            answered = max(before, key=lambda m: m.at)
+            # One that another refers to is the earlier of the two, whatever the clocks say.
+            named = frozenset().union(*(m.refs for m in before))
+            last = [m for m in before if m.message_id not in named] or before
+            answered = max(last, key=lambda m: (m.at, m.message_id))
             at = max(reply.at, answered.at)  # clocks differ; a reply is never first
             times[answered.message_id] = min(at, times.get(answered.message_id, at))
     return times

@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
@@ -90,25 +90,30 @@ def _check(db: sqlite3.Connection) -> None:
 
 def _read(db: sqlite3.Connection, accounts: Sequence[str]) -> list[Message]:
     all_mail: dict[int, str] = {}
-    inbox: set[int] = set()
-    sent: set[int] = set()
+    inbox: dict[int, str] = {}
+    sent: dict[int, str] = {}
+    left_out: set[int] = set()
     for row, url in db.execute("SELECT ROWID, url FROM mailboxes"):
         parts = urlsplit(url)
         if parts.scheme != "imap" or parts.netloc not in accounts:
             continue
-        match unquote(parts.path).rpartition("/")[2].casefold():
-            case "all mail":
+        # The whole path: a folder of the owner's own may be called "Old/Inbox".
+        match unquote(parts.path).strip("/").casefold().replace("[google mail]", "[gmail]"):
+            case "[gmail]/all mail":
                 all_mail[row] = parts.netloc
             case "inbox":
-                inbox.add(row)
-            case "sent mail":
-                sent.add(row)
+                inbox[row] = parts.netloc
+            case "[gmail]/sent mail":
+                sent[row] = parts.netloc
+            case "[gmail]/drafts" | "[gmail]/spam" | "[gmail]/trash" | "[gmail]/bin":
+                left_out.add(row)
     # Only Gmail's layout is known: all mail in one mailbox, and labels for the rest.
-    if set(all_mail.values()) != set(accounts) or not inbox or not sent:
+    if any(set(kind.values()) != set(accounts) for kind in (all_mail, inbox, sent)):
         raise IndexChanged("a listed account has no mailboxes of the kind this reader knows")
 
     in_inbox = _labelled(db, inbox)
     by_owner = _labelled(db, sent)
+    skip = _labelled(db, left_out)
     refs: dict[int, set[int]] = defaultdict(set)
     for message, reference in db.execute("SELECT message, reference FROM message_references"):
         refs[message].add(reference)
@@ -119,30 +124,45 @@ def _read(db: sqlite3.Connection, accounts: Sequence[str]) -> list[Message]:
         " m.conversation_id, m.list_id_hash, m.unsubscribe_type, m.flags"
         " FROM messages m LEFT JOIN addresses a ON a.ROWID = m.sender"
         " LEFT JOIN subjects s ON s.ROWID = m.subject"
-        f" WHERE m.deleted = 0 AND m.date_received > 0 AND m.mailbox IN ({marks})"
+        " WHERE m.deleted = 0 AND m.date_received > 0 AND m.message_id != 0"
+        f" AND m.mailbox IN ({marks})"
         " ORDER BY m.date_received, m.ROWID",
         tuple(all_mail),
     )
     found: dict[int, Message] = {}
     for row, mid, box, at, sender, subject, thread, in_list, unsubscribe, flags in rows:
-        found.setdefault(
-            mid,
-            Message(
-                message_id=mid,
-                account=all_mail[box],
-                at=at,
-                sender=sender or "",
-                subject=subject or "",
-                thread=thread,
-                in_list=bool(in_list),
-                unsubscribe=bool(unsubscribe),
-                sent=row in by_owner,
-                refs=frozenset(refs.get(row, ())),
-                inbox=row in in_inbox,
-                answered=bool(flags & ANSWERED),
-            ),
+        if row in skip:
+            continue
+        copy = Message(
+            message_id=mid,
+            account=all_mail[box],
+            at=at,
+            sender=sender or "",
+            subject=subject or "",
+            thread=thread,
+            in_list=bool(in_list),
+            unsubscribe=bool(unsubscribe),
+            sent=row in by_owner,
+            refs=frozenset(refs.get(row, ())),
+            inbox=row in in_inbox,
+            answered=bool(flags & ANSWERED),
         )
+        first = found.get(mid)
+        found[mid] = copy if first is None else _merged(first, copy)
     return list(found.values())
+
+
+def _merged(first: Message, copy: Message) -> Message:
+    """One message in two accounts: as it first arrived, with what either copy says of it."""
+    return replace(
+        first,
+        in_list=first.in_list or copy.in_list,
+        unsubscribe=first.unsubscribe or copy.unsubscribe,
+        sent=first.sent or copy.sent,
+        refs=first.refs | copy.refs,
+        inbox=first.inbox or copy.inbox,
+        answered=first.answered or copy.answered,
+    )
 
 
 def _labelled(db: sqlite3.Connection, mailboxes: Iterable[int]) -> set[int]:

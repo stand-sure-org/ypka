@@ -72,3 +72,11 @@ def test_mail_younger_than_thirty_days_is_left_out() -> None:
 
 def test_sent_mail_is_not_an_example() -> None:
     assert outcomes(message(1, DAY, sent=True)) == {}
+
+
+def test_the_message_that_answers_the_other_is_the_later_whatever_the_clocks_say() -> None:
+    first = message(2, DAY)
+    second = message(1, DAY - 30, refs=frozenset({2}))
+    sent = message(3, 3 * DAY, sent=True, refs=frozenset({1, 2}))
+    got = outcomes(first, second, sent)
+    assert got == {1: (REPLIED, 3 * DAY), 2: (UNANSWERED, 8 * DAY)}

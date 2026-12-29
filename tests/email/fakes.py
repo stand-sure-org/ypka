@@ -31,7 +31,12 @@ class FakeIndex:
         self.db.executescript(SCHEMA)
         self._boxes: dict[tuple[str, str], int] = {}
         for account in (LISTED, OTHER):
-            for box in ("%5BGmail%5D/All%20Mail", "INBOX", "%5BGmail%5D/Sent%20Mail"):
+            for box in (
+                "%5BGmail%5D/All%20Mail",
+                "INBOX",
+                "%5BGmail%5D/Sent%20Mail",
+                "%5BGmail%5D/Drafts",
+            ):
                 self.box(f"imap://{account}/{box}", (account, box.rpartition("/")[2]))
         self.box("local://ON-THIS-MAC/Old", ("local", "Old"))
 
@@ -52,8 +57,9 @@ class FakeIndex:
         box: str = "All%20Mail",
         inbox: bool = False,
         sent: bool = False,
+        draft: bool = False,
         refs: tuple[int, ...] = (),
-        thread: int = 0,
+        thread: int | None = None,
         **columns: int | None,
     ) -> int:
         who = self.db.execute("INSERT INTO addresses (address) VALUES (?)", (sender,)).lastrowid
@@ -64,7 +70,7 @@ class FakeIndex:
             "sender": who,
             "subject": what,
             "date_received": at,
-            "conversation_id": thread or message_id,
+            "conversation_id": message_id if thread is None else thread,
             "list_id_hash": 0,
             **columns,
         }
@@ -74,7 +80,7 @@ class FakeIndex:
             f"INSERT INTO messages ({names}) VALUES ({marks})",  # noqa: S608 - fixed names
             tuple(values.values()),
         ).lastrowid
-        for name, on in (("INBOX", inbox), ("Sent%20Mail", sent)):
+        for name, on in (("INBOX", inbox), ("Sent%20Mail", sent), ("Drafts", draft)):
             if on:
                 self.db.execute(
                     "INSERT INTO labels VALUES (?, ?)", (row, self._boxes[account, name])

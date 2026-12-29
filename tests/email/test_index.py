@@ -90,3 +90,25 @@ def test_a_message_never_shows_its_text_when_printed(index: FakeIndex) -> None:
     shown = repr(read(index.path, [LISTED]))
     assert "ann" not in shown
     assert "Salary" not in shown
+
+
+def test_what_either_copy_of_a_message_says_is_kept(index: FakeIndex) -> None:
+    index.add(12, DAY, account=OTHER, inbox=True)
+    index.add(12, DAY + 1, sent=True, refs=(11,), flags=4)
+    (got,) = read(index.path, [LISTED, OTHER])
+    assert (got.at, got.sent, got.inbox, got.answered) == (DAY, True, True, True)
+    assert got.refs == frozenset({11})
+
+
+def test_every_listed_account_needs_its_own_sent_mailbox(index: FakeIndex) -> None:
+    index.box("imap://ACCOUNT-3/%5BGmail%5D/All%20Mail", ("ACCOUNT-3", "all"))
+    index.box("imap://ACCOUNT-3/INBOX", ("ACCOUNT-3", "INBOX"))
+    index.box("imap://ACCOUNT-3/Old/Sent%20Mail", ("ACCOUNT-3", "nested"))
+    with pytest.raises(IndexChanged):
+        read(index.path, [LISTED, "ACCOUNT-3"])
+
+
+def test_drafts_and_mail_without_an_id_are_left_out(index: FakeIndex) -> None:
+    index.add(11, DAY, draft=True)
+    index.add(0, DAY)
+    assert read(index.path, [LISTED]) == []

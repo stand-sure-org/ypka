@@ -98,3 +98,51 @@ def test_a_damaged_key_is_an_error_not_a_new_key(tmp_path: Path) -> None:
     (tmp_path / "key").write_bytes(b"short")
     with pytest.raises(ValueError, match="key"):
         load_key(tmp_path)
+
+
+@pytest.mark.parametrize("none", [0, -1])
+def test_mail_in_no_thread_has_nothing_before_it(index: FakeIndex, none: int) -> None:
+    index.add(10, DAY, thread=none, sent=True)
+    index.add(11, 2 * DAY, thread=none)
+    index.add(12, 2 * DAY, thread=9)
+    assert built(index, 11)["thread"] == built(index, 12)["thread"]
+
+
+def test_an_answer_to_an_answer_does_not_leak_either(index: FakeIndex) -> None:
+    index.add(11, 2 * DAY, thread=7)
+    before = built(index, 11)
+    index.add(12, 2 * DAY + 60, thread=7, sent=True, refs=(11,))
+    index.add(13, 2 * DAY - 30, thread=7, refs=(12,))
+    assert built(index, 11) == before
+
+
+def test_all_reply_marks_go_and_an_empty_subject_is_said(index: FakeIndex) -> None:
+    index.add(11, DAY, subject="Re: Fwd: Budget")
+    index.add(12, DAY, subject="Budget")
+    index.add(13, DAY, subject="Re: ?")
+    assert built(index, 11)["subject"] == built(index, 12)["subject"]
+    assert len(built(index, 13)["subject"]) == 1
+
+
+def test_a_short_key_is_refused(index: FakeIndex) -> None:
+    with pytest.raises(ValueError, match="key"):
+        Builder([], b"")
+
+
+def test_a_key_file_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").write_bytes(KEY)
+    (tmp_path / "email").mkdir()
+    (tmp_path / "email" / "key").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OSError, match="key"):
+        load_key(tmp_path / "email")
+
+
+def test_an_unfinished_key_is_never_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object) -> None:
+        raise OSError("stopped")
+
+    with monkeypatch.context() as m:
+        m.setattr("ypka.email.features.os.link", fail)
+        with pytest.raises(OSError, match="stopped"):
+            load_key(tmp_path)
+    assert len(load_key(tmp_path)) == 32
