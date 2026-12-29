@@ -4,7 +4,7 @@
 [app]
 id = "org.stand-sure.ypka-email-recorder"
 name = "ypka Email Recorder"
-arguments = ["~/.local/share/ypka-recorder/current/.venv/bin/python", "-m", "ypka.email.snapshots", "take"]
+arguments = ["~/.local/share/ypka-recorder/current/.venv/bin/python", "-P", "-m", "ypka.email.snapshots", "take"]
 
 [launchd]
 label = "org.stand-sure.ypka-email-recorder"
