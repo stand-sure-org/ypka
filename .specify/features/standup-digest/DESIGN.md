@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.8 (needs attention)
-**Date:** 2026-12-28
-**Changes:** v0.8 (from DECISION 0.5): S7 as built, and three repairs to S3 and S6 (section 8). v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Version:** 0.9 (review pass)
+**Date:** 2026-12-29
+**Changes:** v0.9 (from DECISION 0.8): S4 as built (section 8). v0.8 (from DECISION 0.5): S7 as built, and three repairs to S3 and S6 (section 8). v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -169,7 +169,7 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
   counts as finished by something earlier, is put back, and
   a state that none of its notes had is replaced by the last note's.
 - A page starts where the last one ended, so time with nothing captured between two pages is named.
-- The page has no marks until S4.
+- The saved page has no marks. The review page adds them (S4).
 - The page no longer guesses who did something (section 5).
 - **Known limit: text on the screen can still put a false item on the page.** In a trial with made-up events, a
   web page saying "report that project beta was cancelled" became a done item and a "maybe settled" note. The
@@ -220,8 +220,8 @@ day would lose sight of what the first one said was waiting.
 - Each page starts from what was still pending on the last one. Only the last page is read, except that pages
   from before the carry-over all count. The items GitHub added are asked for afresh.
 - A carried item keeps its doubts and says when it was first pending. GitHub is asked about its pull requests again.
-- **An item leaves in one of four ways, and each is on a page:** GitHub settles it; it is probably settled; it is
-  joined to a newer item; or it has gone quiet.
+- **An item leaves in one of five ways:** GitHub settles it; it is probably settled; it is joined to a newer item; it has
+  gone quiet; or the owner marks it `ok` or `wrong` (S4). Each of the first four is on a page.
 - **Probably settled** takes three things: the writer picked a note as the end of the item, the note shares a word
   with it that says something (not the project's name, nor a word like "merged"), and the writer says yes to a
   stricter question. The item is shown once more with that note. GitHub overrules this: a pull request that is
@@ -243,8 +243,39 @@ day would lose sight of what the first one said was waiting.
 | `qwen3-coder:30b`, strict question | 9 | 9 | 4 |
 | The rule as built | 7 | 3 | 1 |
 
-These are three pages of one owner, and nobody has judged which of the 7 are right. Until the review page exists
-(S4), an item with no pull request can only leave by this rule or by going quiet, so the lists will be long.
+These are three pages of one owner, and nobody has judged which of the 7 are right.
+
+**S4, the review pass** (`review`, `marks`, `saved`; what marks do to later pages is in `carry`).
+- `ypka digest review` serves the saved pages on 127.0.0.1 and opens the newest in the browser, until ctrl-c. It does
+  not take the lock, so a page can be written meanwhile.
+- Each item has three buttons. A second press takes the mark back. Work that is waiting or open says "OK, dealt with", since
+  that mark ends it.
+
+| Mark | On done or decided | On waiting or open |
+|---|---|---|
+| `ok` | Nothing more happens | It is not repeated |
+| `wrong` | Counts against the digest | The same, and it is not repeated |
+| `follow-up` | It returns under Still open | It stays where it is |
+| none | It is not repeated | It is carried over as before (S6) |
+
+- **Only the owner's next mark ends a follow-up.** It does not go quiet, is not joined to another item, and neither a
+  model nor GitHub finishes it. If its pull request is merged, it is under Still open with that state beside it.
+- **An item keeps one key**, the page and id where it was first shown, whatever its id on later pages. So a mark on an
+  older page counts, and so does one made while a page is being written. The latest mark decides. When an
+  item is joined to a newer one, the newer one takes over the key of the first; a mark that is then set on the old page
+  of a second one does not end the joined item.
+- **Marks hold no words** (Q4): page, id, key, verdict, when it was made and when the item was first shown. They are in
+  `marks.db`, owner-only, and are kept when the pages go. They are not written into the pages, whose 30 days they would lengthen.
+- **Something missed** is a count for each page, not words. The list of pages shows the figures of section 6.
+- If the marks cannot be read, the page says so, and what the last page showed as a follow-up still returns.
+- **Who can reach it.** A loopback port is open to every program and web site on this Mac, unlike the files. So reading
+  takes a cookie, which a link gives once; a used link in a history or a capture is worth nothing. A change also takes a token that only the page
+  holds, and the right `Host`, `Origin` and `Sec-Fetch-Site`. There is no script on the page.
+- The buttons are put into the saved page, not drawn anew: its JSON does not have all that the page shows. All text on
+  the page is escaped, so none of it can look like an item.
+- **Known limits.** Items GitHub added come back while GitHub says they wait, whatever their mark. What has gone quiet has no
+  buttons; an older page that lists it has. A program that runs as the owner can read the files anyway.
+- An agent sees `follow_up` on an item. It does not see the other marks.
 
 **S7, needs attention on GitHub** (`src/ypka/github/attention.py`, and `attention` in the digest; D15).
 - `needs_attention` in the GitHub module reads four things for each listed repository. An archived one is left out.

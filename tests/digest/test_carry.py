@@ -136,11 +136,11 @@ def test_pages_from_before_the_carry_over_all_count(store, tmp_path):
         doc = {"start_ms": 0, "end_ms": 1, "items": [old | {"text": text}]}
         (tmp_path / f"pages/1970-01-01-00000{n}.json").write_text(json.dumps(doc))
     (tmp_path / "pages/1970-01-01-000009.json").write_text("{")
-    items, problems = carry.load(tmp_path / "pages")
+    items, problems = carry.load(tmp_path / "pages", {})
     assert [i.text for i in items] == ["Newer", "Older"]
     assert len(problems) == 1
     assert "could not be read" in second(store, tmp_path).path.read_text()
-    items, problems = carry.load(tmp_path / "pages")
+    items, problems = carry.load(tmp_path / "pages", {})
     assert ([i.text for i in items], problems) == (["Newer", "Older"], [])
 
 
