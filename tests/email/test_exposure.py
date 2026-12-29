@@ -31,8 +31,8 @@ def other(at):
     return Sighting(f"s{at}", at, "Ghostty", None, "~/work")
 
 
-def mail(key, subject, arrived=0, thread=None, own=(ME,)):
-    return Message(key, thread or key, frozenset(own), subject, arrived)
+def mail(key, subject, arrived=0, thread=None, own=ME):
+    return Message(key, thread or key, own, subject, arrived)
 
 
 LUNCH = mail("m1", "Lunch on Friday")
@@ -105,19 +105,14 @@ def test_an_account_that_is_not_read_does_not_lend_its_titles():
     assert (got.matches, got.unmatched, got.other_account) == ((), 0, 1)
 
 
-def test_any_address_of_the_account_will_do_whatever_its_capitals():
-    seen = Sighting("s", 10, "Google Chrome", GMAIL, "Lunch on Friday - Me@Work.example - Gmail")
-    assert keys([seen], [mail("m1", "Lunch on Friday", own=(ME, "me@work.example"))]) == ["m1"]
-
-
-def test_an_address_two_accounts_share_is_ambiguous_only_if_both_fit():
-    both = [mail("a", "Daily report"), mail("b", "Daily report", own=(ME, "you@example.net"))]
-    assert match([gmail(10, "Daily report")], both).ambiguous == 1
-    assert keys([gmail(10, "Daily report")], both[1:]) == ["b"]
+def test_capitals_in_an_address_do_not_matter():
+    assert keys(
+        [gmail(10, "Lunch on Friday")], [mail("m1", "Lunch on Friday", own="Me@Example.com")]
+    )
 
 
 def test_the_account_tells_two_messages_with_one_subject_apart():
-    both = [mail("a", "Daily report"), mail("b", "Daily report", own=("you@example.net",))]
+    both = [mail("a", "Daily report"), mail("b", "Daily report", own="you@example.net")]
     assert keys([gmail(10, "Daily report")], both) == ["a"]
 
 
@@ -166,21 +161,50 @@ def stored(number, sender="ann@example.org", account="A", sent=False, **more):
     )  # fmt: skip
 
 
-def test_an_accounts_addresses_are_those_it_has_sent_from():
+def sent(*senders, account="A"):
+    return [stored(100 + n, s, account, sent=True) for n, s in enumerate(senders)]
+
+
+def test_an_accounts_address_is_the_one_most_of_its_sent_mail_is_from():
     got = received(
         [
             stored(1),
-            stored(2, "Me@Example.com", sent=True),
-            stored(3, "me@work.example", sent=True),
+            *sent("Me@Example.com", ME, "alias@example.org"),
             stored(4, account="B"),
-            stored(5, "you@example.net", account="B", sent=True),
+            *sent("you@example.net", account="B"),
         ]
     )
-    assert [(m.key, m.thread, m.arrived) for m in got] == [("1", "1", 1), ("4", "1", 4)]
-    assert [m.addresses for m in got] == [
-        {"me@example.com", "me@work.example"},
-        {"you@example.net"},
+    assert [(m.key, m.arrived, m.address) for m in got] == [
+        ("1", 1, ME),
+        ("4", 4, "you@example.net"),
     ]
+
+
+@pytest.mark.parametrize(
+    "senders", [(), (ME, "alias@example.org")], ids=["nothing sent", "no majority"]
+)
+def test_an_account_whose_address_is_not_clear_matches_nothing(senders):
+    got = match([gmail(10, "Lunch")], received([stored(1), *sent(*senders)]))
+    assert (got.matches, got.other_account) == ((), 1)
+
+
+def test_two_accounts_with_one_address_match_nothing():
+    both = [stored(1), *sent(ME), stored(2, account="B"), *sent(ME, account="B")]
+    assert {m.address for m in received(both)} == {""}
+
+
+def test_a_stray_sender_does_not_lend_its_account_another_ones_titles():
+    mine = received([stored(1), *sent(ME, ME, "me@work.example")])
+    seen = Sighting("s", 60, "Google Chrome", GMAIL, "Lunch - me@work.example - Gmail")
+    got = match([seen], mine)
+    assert (got.matches, got.other_account) == ((), 1)
+
+
+@pytest.mark.parametrize("none", [0, -1])
+def test_mail_in_no_thread_is_not_one_thread(none):
+    two = received([stored(1, thread=none), stored(5, thread=none), *sent(ME)])
+    got = match([gmail(10, "Lunch")], two)
+    assert (got.matches, got.ambiguous) == ((), 1)
 
 
 def test_the_owners_own_reply_is_not_what_was_looked_at():

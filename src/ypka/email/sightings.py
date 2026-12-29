@@ -9,10 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlsplit
 
 import nats
 from nats.errors import Error as NatsError
@@ -20,6 +19,7 @@ from nats.errors import Error as NatsError
 from ypka.email.exposure import Sighting
 
 URL = "nats://127.0.0.1:4222"
+"""This Mac, and not a setting: what is on screen comes from nowhere else."""
 USER = "seesaw-consumer"
 PASSWORD_ENV = "SEESAW_NATS_CONSUMER_PASSWORD"  # noqa: S105 - the variable's name
 INBOX_PREFIX = "_INBOX_seesaw_consumer"
@@ -37,17 +37,15 @@ class Incomplete(Exception):
 
 
 @asynccontextmanager
-async def schaumbett(password: str, url: str = URL) -> AsyncIterator[Ask]:
+async def schaumbett(password: str) -> AsyncIterator[Ask]:
     """Schaumbett's local service. What fails is told by its type, since a message may quote."""
-    if urlsplit(url).hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise ValueError("the NATS address must be on loopback")
 
     async def quiet(exc: Exception) -> None:  # nats-py would log it
         return None
 
     # nats-py tries a server that is down many times, even with allow_reconnect off.
     connecting = nats.connect(
-        url,
+        URL,
         user=USER,
         password=password,
         inbox_prefix=INBOX_PREFIX,
@@ -63,7 +61,8 @@ async def schaumbett(password: str, url: str = URL) -> AsyncIterator[Ask]:
     try:
         yield asker(nc)
     finally:
-        await nc.close()
+        with suppress(NatsError, OSError):
+            await nc.close()
 
 
 def asker(nc: Any) -> Ask:

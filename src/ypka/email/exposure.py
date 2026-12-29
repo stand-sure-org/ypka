@@ -57,8 +57,8 @@ class Message:
     key: str
     """Opaque (NFR-006), as is ``thread``."""
     thread: str
-    addresses: frozenset[str] = field(repr=False)
-    """Those of the account it is in: a client's title shows one of them."""
+    address: str = field(repr=False)
+    """Its account's, which a client shows in the title; empty if not known."""
     subject: str = field(repr=False)
     arrived: float
 
@@ -76,7 +76,7 @@ class Matches:
     ambiguous: int
     """Titles that fit messages of more than one thread: counted, never guessed."""
     other_account: int
-    """Titles that name an account which is not read."""
+    """Titles that name an address no message has: its account is not read, or not recognized."""
     unmatched: int
     """Titles that name a message, but none that is known."""
     unread: int
@@ -140,21 +140,38 @@ def match(sightings: Iterable[Sighting], messages: Iterable[Message]) -> Matches
 
 
 def received(mail: Iterable[Stored]) -> list[Message]:
-    """What the owner received, from Mail.app's index. An account's own addresses are those it has
-    sent from: Mail.app's index names the account by an id only."""
+    """What the owner received, from Mail.app's index."""
     mail = list(mail)
-    own: dict[str, set[str]] = defaultdict(set)
-    for m in mail:
-        if m.sent and m.sender:
-            own[m.account].add(_even(m.sender))
-    addresses = {account: frozenset(found) for account, found in own.items()}
+    own = _own_addresses(mail)
     return [
         Message(
-            str(m.message_id), str(m.thread), addresses.get(m.account, frozenset()), m.subject, m.at
+            str(m.message_id),
+            f"thread {m.thread}" if m.thread > 0 else f"message {m.message_id}",  # in none
+            own.get(m.account, ""),
+            m.subject,
+            m.at,
         )
         for m in mail
         if not m.sent
     ]
+
+
+def _own_addresses(mail: Iterable[Stored]) -> dict[str, str]:
+    """By account, the address most of its sent mail is from, since the index names an account by
+    an id only. One sent under another name, or copied from another account, must not lend it a
+    second address: then a title could name the wrong message. No clear one, or one that two
+    accounts claim, is none: messages are missed, and that shows as ``other_account``."""
+    senders: dict[str, Counter[str]] = defaultdict(Counter)
+    for m in mail:
+        if m.sent and m.sender:
+            senders[m.account][_even(m.sender)] += 1
+    own = {}
+    for account, tally in senders.items():
+        address, n = tally.most_common(1)[0]
+        if n * 2 > tally.total():
+            own[account] = address
+    claims = Counter(own.values())
+    return {account: address for account, address in own.items() if claims[address] == 1}
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,11 +182,11 @@ class _Index:
 
 def _index(messages: Iterable[Message]) -> _Index:
     by_subject: dict[str, list[Message]] = defaultdict(list)
-    sets: set[frozenset[str]] = set()  # one per account, so few
+    addresses: set[str] = set()
     for message in messages:
         by_subject[_plain(message.subject)].append(message)
-        sets.add(message.addresses)
-    return _Index(by_subject, frozenset().union(*sets))
+        addresses.add(_even(message.address))
+    return _Index(by_subject, frozenset(addresses))
 
 
 def _find(
@@ -192,7 +209,7 @@ def _find(
     fits = [
         m
         for m in index.by_subject.get(subject, ())
-        if m.arrived < math.floor(seen.at) + 1 and (address is None or address in m.addresses)
+        if m.arrived < math.floor(seen.at) + 1 and (address is None or address == _even(m.address))
     ]
     if not fits:
         return "unmatched"

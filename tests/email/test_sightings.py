@@ -146,15 +146,10 @@ async def test_a_failed_request_quotes_nothing(answer):
     assert caught.value.__suppress_context__
 
 
-async def test_only_this_mac_is_asked():
-    with pytest.raises(ValueError, match="loopback"):
-        async with schaumbett("x", "nats://example.com:4222"):
-            pass
-
-
 async def test_a_server_that_is_down_is_said_without_its_address(monkeypatch):
     monkeypatch.setattr("ypka.email.sightings.CONNECT_S", 0.2)
+    monkeypatch.setattr("ypka.email.sightings.URL", "nats://127.0.0.1:1")
     with pytest.raises(Incomplete) as caught:
-        async with schaumbett("x", "nats://127.0.0.1:1"):
+        async with schaumbett("x"):
             pass
     assert "127" not in str(caught.value)
