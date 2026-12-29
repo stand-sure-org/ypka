@@ -107,16 +107,21 @@ class TunedThreshold:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TunedThreshold:
-        action = data["action"]
+        if not isinstance(data, Mapping):
+            raise ValueError("threshold entry must be a mapping")
+        action = _require(data, "action")
         if not isinstance(action, str) or not action:
             raise ValueError("threshold action must be a non-empty string")
+        met_bar = _require(data, "met_bar")
+        if not isinstance(met_bar, bool):
+            raise ValueError("met_bar must be a bool")
         return cls(
             action=action,
-            threshold=_unit_float(data["threshold"], "threshold"),
-            precision=_unit_float(data["precision"], "precision"),
-            recall=_unit_float(data["recall"], "recall"),
-            coverage=_unit_float(data["coverage"], "coverage"),
-            met_bar=bool(data["met_bar"]),
+            threshold=_unit_float(_require(data, "threshold"), "threshold"),
+            precision=_unit_float(_require(data, "precision"), "precision"),
+            recall=_unit_float(_require(data, "recall"), "recall"),
+            coverage=_unit_float(_require(data, "coverage"), "coverage"),
+            met_bar=met_bar,
         )
 
 
@@ -137,11 +142,19 @@ class LearnerConfig:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> LearnerConfig:
+        if not isinstance(data, Mapping):
+            raise ValueError("learner config must be a mapping")
         return cls(
-            half_life=validate_half_life(data["half_life"]),
-            group_prior=validate_positive(float(data["group_prior"]), "group_prior"),
-            class_prior=validate_positive(float(data["class_prior"]), "class_prior"),
-            temperature=validate_positive(float(data["temperature"]), "temperature"),
+            half_life=_opt_half_life(_require(data, "half_life")),
+            group_prior=validate_positive(
+                _finite_float(_require(data, "group_prior"), "group_prior"), "group_prior"
+            ),
+            class_prior=validate_positive(
+                _finite_float(_require(data, "class_prior"), "class_prior"), "class_prior"
+            ),
+            temperature=validate_positive(
+                _finite_float(_require(data, "temperature"), "temperature"), "temperature"
+            ),
         )
 
 
@@ -158,9 +171,13 @@ class OverallConfig:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> OverallConfig:
+        if not isinstance(data, Mapping):
+            raise ValueError("overall config must be a mapping")
         return cls(
-            half_life=validate_half_life(data["half_life"]),
-            class_prior=validate_positive(float(data["class_prior"]), "class_prior"),
+            half_life=_opt_half_life(_require(data, "half_life")),
+            class_prior=validate_positive(
+                _finite_float(_require(data, "class_prior"), "class_prior"), "class_prior"
+            ),
         )
 
 
@@ -179,10 +196,16 @@ class KeyConfig:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> KeyConfig:
+        if not isinstance(data, Mapping):
+            raise ValueError("key config must be a mapping")
         return cls(
-            half_life=validate_half_life(data["half_life"]),
-            key_prior=validate_positive(float(data["key_prior"]), "key_prior"),
-            class_prior=validate_positive(float(data["class_prior"]), "class_prior"),
+            half_life=_opt_half_life(_require(data, "half_life")),
+            key_prior=validate_positive(
+                _finite_float(_require(data, "key_prior"), "key_prior"), "key_prior"
+            ),
+            class_prior=validate_positive(
+                _finite_float(_require(data, "class_prior"), "class_prior"), "class_prior"
+            ),
         )
 
 
@@ -238,36 +261,36 @@ class Settings:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Settings:
-        actions = validate_actions(data["actions"])
-        key_group = data["key_group"]
+        if not isinstance(data, Mapping):
+            raise ValueError("settings must be a mapping")
+        raw_actions = _require(data, "actions")
+        if not isinstance(raw_actions, list | tuple):
+            raise ValueError("actions must be a sequence of strings")
+        actions = validate_actions(raw_actions)
+        key_group = _require(data, "key_group")
         if not isinstance(key_group, str) or not key_group:
             raise ValueError("key_group must be a non-empty string")
-        raw_groups = data["feature_groups"]
+        raw_groups = _require(data, "feature_groups")
         if (
             not isinstance(raw_groups, list | tuple)
             or not raw_groups
             or not all(isinstance(g, str) and g for g in raw_groups)
         ):
             raise ValueError("feature_groups must be a non-empty sequence of non-empty strings")
-        positive_action = data.get("positive_action")
-        if positive_action is not None and positive_action not in actions:
+        positive_action = _require(data, "positive_action")
+        if positive_action is not None and (
+            not isinstance(positive_action, str) or positive_action not in actions
+        ):
             raise ValueError(f"positive_action {positive_action!r} not in actions")
 
-        tune_thr = (
-            TunedThreshold.from_dict(data["tune_threshold"])
-            if data.get("tune_threshold") is not None
-            else None
-        )
+        raw_tune_thr = _require(data, "tune_threshold")
+        raw_overall_thr = _require(data, "overall_tune_threshold")
+        raw_key_thr = _require(data, "key_tune_threshold")
+        tune_thr = TunedThreshold.from_dict(raw_tune_thr) if raw_tune_thr is not None else None
         overall_thr = (
-            TunedThreshold.from_dict(data["overall_tune_threshold"])
-            if data.get("overall_tune_threshold") is not None
-            else None
+            TunedThreshold.from_dict(raw_overall_thr) if raw_overall_thr is not None else None
         )
-        key_thr = (
-            TunedThreshold.from_dict(data["key_tune_threshold"])
-            if data.get("key_tune_threshold") is not None
-            else None
-        )
+        key_thr = TunedThreshold.from_dict(raw_key_thr) if raw_key_thr is not None else None
         thresholds = (tune_thr, overall_thr, key_thr)
         if positive_action is not None:
             if any(t is None for t in thresholds):
@@ -278,18 +301,18 @@ class Settings:
             raise ValueError("thresholds must be null when positive_action is null")
 
         return cls(
-            split_at=_finite_float(data["split_at"], "split_at"),
+            split_at=_finite_float(_require(data, "split_at"), "split_at"),
             actions=actions,
             key_group=key_group,
             feature_groups=tuple(dict.fromkeys(raw_groups)),
-            learner=LearnerConfig.from_dict(data["learner"]),
-            overall=OverallConfig.from_dict(data["overall"]),
-            key=KeyConfig.from_dict(data["key"]),
+            learner=LearnerConfig.from_dict(_require(data, "learner")),
+            overall=OverallConfig.from_dict(_require(data, "overall")),
+            key=KeyConfig.from_dict(_require(data, "key")),
             positive_action=positive_action,
-            min_precision=_unit_float(data["min_precision"], "min_precision"),
-            min_recall=_unit_float(data["min_recall"], "min_recall"),
+            min_precision=_unit_float(_require(data, "min_precision"), "min_precision"),
+            min_recall=_unit_float(_require(data, "min_recall"), "min_recall"),
             min_log_loss_reduction=_unit_float(
-                data["min_log_loss_reduction"], "min_log_loss_reduction"
+                _require(data, "min_log_loss_reduction"), "min_log_loss_reduction"
             ),
             tune_threshold=tune_thr,
             overall_tune_threshold=overall_thr,
@@ -880,6 +903,21 @@ def evaluate(
     if seen_groups != expected_groups:
         raise ValueError("example feature groups do not match settings.feature_groups")
 
+    return _evaluate(examples, settings, bootstrap_resamples=bootstrap_resamples, seed=seed)
+
+
+def _evaluate(
+    examples: Sequence[Example],
+    settings: Settings,
+    *,
+    bootstrap_resamples: int = 2000,
+    seed: int = 0,
+) -> BarReport:
+    """Shared evaluation body; callers either enforce strict groups (``evaluate``) or pass
+    explicit ``feature_groups`` directly (``tune_and_evaluate``)."""
+    if not examples:
+        raise ValueError("examples must not be empty")
+
     model_result = replay(
         NaiveBayes(
             settings.actions,
@@ -1039,7 +1077,7 @@ def tune_and_evaluate(
         min_recall=min_recall,
         min_log_loss_reduction=min_log_loss_reduction,
     )
-    return evaluate(
+    return _evaluate(
         examples,
         settings,
         bootstrap_resamples=bootstrap_resamples,
@@ -1348,7 +1386,23 @@ def _to_tuned_threshold(
     )
 
 
+def _require(data: Mapping[str, Any], key: str) -> Any:
+    if key not in data:
+        raise ValueError(f"missing required key {key!r}")
+    return data[key]
+
+
+def _opt_half_life(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError("half_life must be a number or null")
+    return validate_half_life(float(value))
+
+
 def _finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{name} must be a finite number")
     out = float(value)
     if not math.isfinite(out):
         raise ValueError(f"{name} must be finite")

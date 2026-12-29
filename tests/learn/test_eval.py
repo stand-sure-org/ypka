@@ -20,12 +20,14 @@ from ypka.learn import (
     Prediction,
     ScoredPrediction,
     Settings,
+    TunedThreshold,
     ablate_groups,
     evaluate,
     group_ablation_delta,
     pr_auc,
     replay,
     slice_report,
+    slice_scores,
     tune,
     tune_and_evaluate,
     week_bootstrap_improvement,
@@ -485,9 +487,11 @@ def test_evidence_only_temperature_beats_overall_on_rare_correlated_groups() -> 
     assert nb_t4.mean_log_loss < overall.mean_log_loss * 0.85
 
 
-def test_tune_window_excludes_right_censored_horizon_tail() -> None:
+def test_tune_window_excludes_right_censored_horizon_tail(monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression test for Round 4 #2: trailing horizon before split_at must not be scored."""
     import random
+
+    import ypka.learn.eval as eval_mod
 
     rng = random.Random(77)  # noqa: S311 - deterministic invented data
     t0 = 1_700_000_000.0
@@ -512,36 +516,60 @@ def test_tune_window_excludes_right_censored_horizon_tail() -> None:
             )
         )
 
-    from ypka.learn.eval import _mask_after, _tune_score_window
+    pre_split = [ex for ex in stream if ex.arrived < split_at]
+    small_grid = (LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),)
+    small_ov = (OverallConfig(half_life=30.0 * DAY),)
+    small_key = (KeyConfig(half_life=30.0 * DAY, key_prior=2.0),)
 
-    report = tune_and_evaluate(
-        stream,
-        ("quiet", "act"),
-        key_group="key",
-        feature_groups=("key", "cue"),
-        grid=(LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),),
-        overall_grid=(OverallConfig(half_life=30.0 * DAY),),
-        key_grid=(KeyConfig(half_life=30.0 * DAY, key_prior=2.0),),
-        positive_action="act",
-        bootstrap_resamples=100,
-    )
-    assert report.tune_threshold is not None
-    masked = _mask_after(stream, split_at)
-    win_from, win_until = _tune_score_window(masked, t0, split_at)
-    assert win_from == pytest.approx(t0 + 2.0 * horizon)
-    assert win_until == pytest.approx(split_at - horizon)
+    # Spy on the exact scoring window passed by tune() to replay() and _replay_nb_parts().
+    observed_windows: list[tuple[float | None, float | None]] = []
+    orig_replay = eval_mod.replay
+    orig_nb_parts = eval_mod._replay_nb_parts
 
-    tail_pos = sum(
-        1 for ex in stream if ex.outcome == "act" and (split_at - horizon) <= ex.arrived < split_at
-    )
-    assert tail_pos > 0
-    window_res = replay(
-        NaiveBayes(("quiet", "act"), feature_groups=("key", "cue"), half_life=30.0 * DAY),
-        masked,
-        score_from=win_from,
-        score_until=win_until,
-    )
-    assert all(win_from <= s.arrived < win_until for s in window_res.scored)
+    def spy_replay(*args, **kwargs):
+        observed_windows.append((kwargs.get("score_from"), kwargs.get("score_until")))
+        return orig_replay(*args, **kwargs)
+
+    def spy_nb_parts(*args, **kwargs):
+        observed_windows.append((kwargs.get("score_from"), kwargs.get("score_until")))
+        return orig_nb_parts(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(eval_mod, "replay", spy_replay)
+        m.setattr(eval_mod, "_replay_nb_parts", spy_nb_parts)
+        windowed = tune(
+            pre_split,
+            ("quiet", "act"),
+            key_group="key",
+            split_at=split_at,
+            feature_groups=("key", "cue"),
+            grid=small_grid,
+            overall_grid=small_ov,
+            key_grid=small_key,
+            positive_action="act",
+        )
+
+    assert observed_windows
+    for win_from, win_until in observed_windows:
+        assert win_from == pytest.approx(t0 + 2.0 * horizon)
+        assert win_until == pytest.approx(split_at - horizon)
+
+    # Disabling the window inside tune() includes the 100%-positive trailing tail and changes
+    # the tuning threshold metrics.
+    with monkeypatch.context() as m:
+        m.setattr(eval_mod, "_tune_score_window", lambda *_a, **_kw: (None, None))
+        unwindowed = tune(
+            pre_split,
+            ("quiet", "act"),
+            key_group="key",
+            split_at=split_at,
+            feature_groups=("key", "cue"),
+            grid=small_grid,
+            overall_grid=small_ov,
+            key_grid=small_key,
+            positive_action="act",
+        )
+    assert windowed.tune_threshold != unwindowed.tune_threshold
 
 
 def test_select_threshold_matches_precision_recall_at_and_handles_ties() -> None:
@@ -866,3 +894,107 @@ def test_settings_from_dict_rejects_invalid_fields() -> None:
     ok_ablation = copy.deepcopy(base)
     ok_ablation["feature_groups"] = ["topic", "flag", "slot"]
     assert Settings.from_dict(ok_ablation).key_group == "key"
+
+    # Missing required key raises ValueError, not KeyError.
+    bad = copy.deepcopy(base)
+    del bad["split_at"]
+    with pytest.raises(ValueError, match="missing required key"):
+        Settings.from_dict(bad)
+
+    # Non-bool met_bar (e.g. string "false") is rejected.
+    bad = copy.deepcopy(base)
+    bad["tune_threshold"]["met_bar"] = "false"
+    with pytest.raises(ValueError, match="met_bar must be a bool"):
+        Settings.from_dict(bad)
+
+
+def test_tuned_threshold_from_dict_rejects_bad_inputs() -> None:
+    valid = {
+        "action": "act",
+        "threshold": 0.5,
+        "precision": 0.8,
+        "recall": 0.6,
+        "coverage": 0.3,
+        "met_bar": True,
+    }
+    assert TunedThreshold.from_dict(valid).met_bar is True
+
+    with pytest.raises(ValueError, match="met_bar must be a bool"):
+        TunedThreshold.from_dict({**valid, "met_bar": "false"})
+    with pytest.raises(ValueError, match="met_bar must be a bool"):
+        TunedThreshold.from_dict({**valid, "met_bar": 1})
+    with pytest.raises(ValueError, match="missing required key"):
+        TunedThreshold.from_dict({"action": "act"})
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        TunedThreshold.from_dict({**valid, "precision": 1.2})
+    with pytest.raises(ValueError, match="non-empty string"):
+        TunedThreshold.from_dict({**valid, "action": ""})
+
+
+def test_tune_and_evaluate_accepts_subset_and_superset_explicit_feature_groups() -> None:
+    stream = make_multi_cue_binary_stream(weeks=12, per_week=20, seed=42)
+    small_grid = (LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),)
+    small_ov = (OverallConfig(half_life=30.0 * DAY),)
+    small_key = (KeyConfig(half_life=30.0 * DAY, key_prior=2.0),)
+
+    subset = tune_and_evaluate(
+        stream,
+        ("quiet", "act"),
+        key_group="key",
+        feature_groups=("key", "topic"),
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+        positive_action="act",
+        bootstrap_resamples=100,
+        seed=42,
+    )
+    assert len(subset.model.scored) > 0
+
+    superset = tune_and_evaluate(
+        stream,
+        ("quiet", "act"),
+        key_group="key",
+        feature_groups=("key", "topic", "flag", "slot", "never_present"),
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+        positive_action="act",
+        bootstrap_resamples=100,
+        seed=42,
+    )
+    assert len(superset.model.scored) > 0
+
+
+def test_evaluate_with_positive_action_none_and_misaligned_slice_scores() -> None:
+    stream = make_multi_cue_binary_stream(weeks=12, per_week=20, seed=42)
+    t_min = min(ex.arrived for ex in stream)
+    t_max = max(ex.arrived for ex in stream)
+    split_at = t_min + 0.30 * (t_max - t_min)
+    pre_split = [ex for ex in stream if ex.arrived < split_at]
+
+    settings = tune(
+        pre_split,
+        ("quiet", "act"),
+        key_group="key",
+        split_at=split_at,
+        grid=(LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),),
+        overall_grid=(OverallConfig(half_life=30.0 * DAY),),
+        key_grid=(KeyConfig(half_life=30.0 * DAY, key_prior=2.0),),
+        positive_action=None,
+    )
+    reloaded = Settings.from_json(settings.to_json())
+    assert reloaded == settings
+    report = evaluate(stream, reloaded, bootstrap_resamples=100, seed=42)
+    assert report.tune_threshold is None
+    assert report.test_threshold is None
+    assert report.better_baseline_test_threshold is None
+    assert report.model_pr_auc is None
+    assert report.passes_threshold_bar is None
+
+    # Misaligned slice_scores: length mismatch and entity mismatch both raise ValueError.
+    with pytest.raises(ValueError, match="same length"):
+        slice_scores(report.model.scored, report.model.scored[:-1], lambda e: e[:2])
+    reversed_scored = tuple(reversed(report.model.scored))
+    with pytest.raises(ValueError, match="aligned"):
+        slice_scores(report.model.scored, reversed_scored, lambda e: e[:2])
