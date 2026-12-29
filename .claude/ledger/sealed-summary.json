@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "chains": {
+    "agy-1798553498-docs-e7-digest-marks": {
+      "branch": "docs/e7-digest-marks",
+      "worktree": "/private/tmp/ypka-e7-docs",
+      "started_at": "2026-12-29T14:11:38.504396+00:00",
+      "agent": "antigravity",
+      "chain_hash": "sha256:94407fc75be1885c650802bc6b6591d44e7a18a17b57994bc1cdd9c3479e7d7e",
+      "sealed": true,
+      "sealed_at": "2026-12-29T15:38:39.756866+00:00",
+      "sealed_by_identity": "11789693+stand-sure@users.noreply.github.com",
+      "sealed_by_commit": "18e072c6b0cc492c802d41071af3e5b9ebd0649c"
+    }
+  }
+}
