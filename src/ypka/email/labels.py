@@ -26,7 +26,7 @@ class Example:
 
 def replies(mail: Iterable[Message], *, now: int) -> Iterator[Example]:
     mail = list(mail)
-    answered_at = _reply_times(mail)
+    answered_at = reply_times(mail)
     for message in mail:
         if message.sent or now - message.at < SETTLED:
             continue
@@ -39,7 +39,7 @@ def replies(mail: Iterable[Message], *, now: int) -> Iterator[Example]:
             yield Example(message, UNANSWERED, message.at + HORIZON)
 
 
-def _reply_times(mail: list[Message]) -> dict[int, int]:
+def reply_times(mail: list[Message]) -> dict[int, int]:
     """The first reply to each message. A reply refers to the whole thread before it, so only the
     latest message it refers to is the one answered."""
     received = {m.message_id: m for m in mail if not m.sent}
