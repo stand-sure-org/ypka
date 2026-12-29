@@ -20,7 +20,7 @@
 | FR-005 | Record what was seen: replied, flagged, left the inbox, trashed, still there; each with the time it was first seen. Classes are derived from this and can be derived again. | D3 |
 | FR-006 | A reply is a sent message that refers to the message. The "answered" flag alone counts as a reply with an unknown time. | D3 |
 | FR-007 | Derive one class per message at a fixed horizon: replied is `do`; else flagged is `defer`; else trashed is `drop`; else left the inbox after being read is `archive`. | D3 |
-| FR-008 | A message with none of these is unlabeled, not `defer`. One that left the inbox unread is unlabeled too: a filter may have moved it. | FR-007 |
+| FR-008 | A message with none of these is unlabeled, not `defer`. One that left the inbox unread is unlabeled too: a filter may have moved it. | D3 |
 | FR-009 | Tag a change that hit many messages in the same snapshot as bulk, and report results with and without them. | FR-005 |
 
 ## Features
@@ -66,8 +66,8 @@ Measured on the last 70% of the time span, both accounts together; each account 
 | NFR-002 | **Useful when it speaks:** some threshold, chosen on the first 30%, gives precision of at least 0.70 with recall of at least 0.30 on replies. | D9 |
 | NFR-003 | **Attributions add something (H2):** removing the sender groups or all other groups each worsens log loss by at least 2%. If one group does all the work, a table is enough. | D10 |
 | NFR-004 | **Reuse (H1):** the second module passes NFR-001 on its own data with no change to `ypka.learn`. | D8 |
-
 | NFR-009 | **Exposure per client:** of 20 known messages opened in the test session, at least 16 are matched to the right one and at most 1 to a wrong one. Otherwise that client has no exposure feature. | D3 |
+
 
 If NFR-001 fails, try one other learner behind the same interface. If that fails too, stop and report.
 Accuracy is not used: always saying "no reply" would score well.

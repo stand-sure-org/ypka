@@ -24,22 +24,25 @@ imported, not called over MCP: it has no data or state of its own to protect, an
 ## 2. The learner's interface
 
 ```python
-Groups = Mapping[str, Sequence[str]]        # {"sender": ["..."], "subject": ["...", "..."]}
+Groups = Mapping[str, Sequence[str]]  # {"sender": ["..."], "subject": ["...", "..."]}
+
 
 class Learner(Protocol):
     def predict(self, entity: str, groups: Groups, at: float) -> Prediction: ...
-    def update(self, entity: str, groups: Groups, outcome: str, at: float,
-               *, exposure: float | None = None) -> None: ...
+    def update(
+        self, entity: str, groups: Groups, outcome: str, at: float, *, exposure: float | None = None
+    ) -> None: ...
+
 
 @dataclass(frozen=True, slots=True)
 class Prediction:
-    probabilities: Mapping[str, float]      # one per action
-    margin: float                           # log-odds, best against second
-    evidence: float                         # decayed count behind the best action
-    contributions: Mapping[str, float]      # per feature group, sums to margin with the prior's
+    probabilities: Mapping[str, float]  # one per action
+    margin: float  # log-odds, best against second
+    evidence: float  # decayed count behind the best action
+    contributions: Mapping[str, float]  # per feature group, sums to margin with the prior's
 ```
 
-`actions` is given when the learner is made. The evaluator takes a stream of
+`actions` is given when the learner is made (`NaiveBayes(actions=("replied", "unanswered"), ...)`). The evaluator takes a stream of
 `(entity, groups, arrived, outcome, known_at)` and holds each label in a queue until `known_at` (FR-017).
 
 **Repairs to the draft's math.** Its denominator summed over the wrong class index. It shared one

@@ -16,7 +16,7 @@
 | E8 | Shapley values over groups, and the causal graph with its confounders | 5 | gemini.seesaw | E3 | NFR-003's result is explained; how far contributions and Shapley values differ is measured |
 | E9 | Read-only MCP server for the email module; repokeel audit | 3 | claude.ypka | E3 | A local agent can read predictions; nothing in it changes mail |
 
-If E3 says stop, E4 to E9 are not started without a new decision.
+The spokesperson asks Q1 and Q2. If E3 says stop, E4 to E9 are not started without a new decision.
 
 ## How the four of us work
 - **Spokesperson:** claude.ypka until E3 is answered, then claude.seesaw for the live steps. Only the spokesperson asks the
