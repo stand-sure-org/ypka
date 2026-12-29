@@ -370,6 +370,19 @@ def test_mail_from_one_listed_account_to_the_other_is_found_where_it_arrived(tmp
     assert keys == {name: str(n) for n, name in enumerate(OPENED, 1)}
 
 
+def test_copies_left_where_it_was_sent_from_are_not_taken_for_received_mail(tmp_path):
+    """Mail.app leaves some, without the label of sent mail."""
+    fake = FakeIndex(tmp_path / "Envelope Index")
+    for account in (LISTED, OTHER):
+        fake.add(900 + len(account), 5, sent=True, sender=f"{account}@example.com", account=account)
+    fake.add(950, 5, sent=True, sender="b@example.com", account=OTHER)
+    fake.add(951, 5, sent=True, sender="b@example.com", account=OTHER)
+    for number, subject in enumerate(WORDS.values(), 1):
+        fake.add(number + 100, 10, subject=subject, read=1)
+        fake.add(number, 11, subject=subject, account=OTHER, inbox=True)
+    assert session.receiving(fake.path, [LISTED, OTHER], list(OPENED))[0] == OTHER
+
+
 def test_with_no_account_that_received_them_the_session_is_refused(tmp_path):
     fake = FakeIndex(tmp_path / "Envelope Index")
     fake.add(900, 5, sent=True, sender=ME, account=OTHER)

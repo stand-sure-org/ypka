@@ -144,13 +144,15 @@ def check(mail: Iterable[index.Message], names: Iterable[str] | None = None) -> 
 def receiving(
     mail_index: Path, accounts: Sequence[str], names: Iterable[str]
 ) -> tuple[str, dict[str, str]]:
-    """The one account that has the test messages, and their keys. Each is read alone: read
-    together, mail from one listed account to another is the owner's own (FR-004)."""
+    """The one account that has the test messages in its inbox, and their keys. Each is read alone:
+    read together, mail from one listed account to another is the owner's own (FR-004). Where it was
+    sent from, Mail.app can leave copies that do not say they were sent; they are in no inbox."""
     names = list(names)
     why = Refused("no accounts are listed, so nothing is read")
     for account in accounts:
         try:
-            return account, check(index.read(mail_index, [account]), names)
+            mail = [m for m in index.read(mail_index, [account]) if m.sent or m.inbox]
+            return account, check(mail, names)
         except Refused as exc:
             why = exc
     raise why
