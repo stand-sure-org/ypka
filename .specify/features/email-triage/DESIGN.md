@@ -42,7 +42,7 @@ class Prediction:
     contributions: Mapping[str, float]  # per feature group, sums to margin with the prior's
 ```
 
-`actions` is given when the learner is made. The evaluator takes a stream of
+`actions` is given when the learner is made (`NaiveBayes(actions=("replied", "unanswered"), ...)`). The evaluator takes a stream of
 `(entity, groups, arrived, outcome, known_at)` and holds each label in a queue until `known_at` (FR-017).
 
 **Repairs to the draft's math.** Its denominator summed over the wrong class index. It shared one
@@ -58,10 +58,13 @@ Shapley values over groups (6 groups are 64 subsets) and reports how far the two
 ## 3. The index
 - Opened with SQLite's `mode=ro`. Not `immutable`: Mail.app writes while we read. A read-only
   reader may still update SQLite's shared-memory file; it never changes mail.
-- In both accounts all mail sits in one mailbox, and `labels` says inbox or sent. Other providers may differ; an account
-  that does not look like this is refused, not guessed at.
+- Only Gmail's layout is known: all mail in one mailbox, with `labels` for inbox and sent. An account that
+  does not look like this is refused, not guessed at.
 - `flags` mixes facts from arrival with later ones. Only named arrival bits are read (FR-011).
 - `list_id_hash` is never null; zero means "no list".
+- `message_references` lists the whole thread before a message, and `is_originator` marks its first message, not the
+  one answered.
+- Attachments are far more common on mail that was read. Opening may be what records them, so they are not a feature.
 - `date_last_viewed` is rarely set, so it says nothing about exposure.
 
 ## 4. Labels over time (later step)
@@ -72,7 +75,7 @@ narrow it down; the rest is reported as unknown. A background job may need its o
 ## 5. Exposure from SeeSaw (later step)
 Never through the durable `ypka` (D11). The digest's own store does not do either: it is filled only when a digest runs and emptied after the page. It comes from Schaumbett's local service, called by local
 code as `seesaw-consumer`: `recent` and `get` were tried on 2026-12-29 and answer in well under a second, with no change to SeeSaw.
-A request returns at most 50 items, so page with `until`. Page text is short, so messages are matched on title and time.
+A request returns at most 50 items and its times are whole seconds, so page with `until`, one second of overlap, and drop repeats. Page text is short, so messages are matched on title and time.
 There is no useful exposure history yet, only what comes from now on.
 Times come from the payload's `ts_ms`; the memo's is up to 5 seconds later. Mail.app and Proton's app give almost no exposure (D12), so a missing value means "not known", never "not seen".
 
