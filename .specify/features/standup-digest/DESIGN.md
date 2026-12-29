@@ -1,8 +1,8 @@
 # Design: stand-up digest
 
-**Version:** 0.10 (daily run)
+**Version:** 0.11 (telling the owner)
 **Date:** 2026-12-29
-**Changes:** v0.10 (from DECISION 0.10): S5b as built (section 8); S8 has its design. v0.9 (from DECISION 0.8): S4 as built (section 8). v0.8 (from DECISION 0.5): S7 as built, and three repairs to S3 and S6 (section 8). v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
+**Changes:** v0.11 (from DECISION 0.10): how a failed run is told. v0.10 (from DECISION 0.10): S5b as built (section 8); S8 has its design. v0.9 (from DECISION 0.8): S4 as built (section 8). v0.8 (from DECISION 0.5): S7 as built, and three repairs to S3 and S6 (section 8). v0.7 (from DECISION 0.5): the carry-over as built (section 8), new increments S6 to S8. v0.6 (from DECISION 0.4): the read-only MCP part of S5 as built (section 8); S5 split. v0.5 (from DECISION 0.3): S3 as built (section 8), S3's witness made exact, new order. v0.4: S2 as built (section 8). v0.3: S1 as built (section 8). v0.2 (from DECISION 0.2): three modules joined by MCP, the review pass in a UI, no fixed time. v0.1: first draft.
 
 ## 0. Modules (D7, D8)
 
@@ -221,7 +221,9 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
   of the day before. An hour that passes in sleep is made up for on waking.
 - So captured text is in the saved events for up to a day, instead of only in SeeSaw. The limit of 48 hours stays.
 - A page made by hand after 07:00 is that day's page. One that fails is tried again the next hour.
-- **Two failures in a row are reported** in a macOS notification, and then once in 24 failures until a run succeeds. Its words are fixed. A single
+- **Two failures in a row are reported** in a macOS notification, and then once in 24 failures until a run succeeds. If the digest's directory
+  holds a program named `tell`, it gets the words first, as its one argument, and the notification is shown only when that
+  fails: a Focus hides notifications. Their words are fixed. A single
   failure is only in the log, since the next hour mends it and nothing is lost meanwhile.
 - `daily` holds no secrets. It starts each half through the owner's secret tool, so it also notices when that tool fails,
   and it ends a half that hangs. Another run in progress is not a failure.
