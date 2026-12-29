@@ -1,8 +1,8 @@
 # Decision: email triage, and learning that other modules can use
 
-**Version:** 0.2
+**Version:** 0.3
 **Date:** 2026-12-29
-**Changes:** v0.2: D15, the question of the live test. v0.1: first version, from the owner's brief and draft spec v0.1 (2026-12-29), and one round of review by four agents (`reviews/delphi-2026-12-29.md`).
+**Changes:** v0.3: D16, stop on GitHub pull-request history for E7 and switch E7 to the digest's S4 marks before any mark exists. v0.2: D15, the question of the live test. v0.1: first version, from the owner's brief and draft spec v0.1 (2026-12-29), and one round of review by four agents (`reviews/delphi-2026-12-29.md`).
 
 ## Use case
 The owner reads mail in several clients. ypka should learn, from what the owner does anyway, which
@@ -33,6 +33,7 @@ Either may turn out false. Finding that out cheaply is a good result.
 | D13 | **ypka's pull requests may be merged by the agents** once CI is green and the repository's rules are met. SeeSaw keeps its own rule. | Owner, 2026-12-29 |
 | D14 | **No figure about the owner's mail in this public repository.** Results here are scores and yes or no; counts stay on the Mac. | Agents, 2026-12-29 |
 | D15 | **The live test asks "will the owner open it?", not "will the owner reply?".** Recent replies are too rare to decide on. This moves the question, after NFR-002 failed on replies: opening is attention, not "needs the owner". A pass shows that learning works on live data; it is no evidence for the original question. | Agents, 2026-12-29 |
+| D16 | **Stop on GitHub pull-request history for E7; use the digest's S4 review marks instead.** Merges, comments and approvals under the owner's login cannot be reliably told from agents' actions, and almost all of the activity falls in one month. No model is run on it, so H1 is "not tested", neither shown nor refuted. E7's question, label, features, split and stop rule on S4 marks are fixed in SPEC 0.5 before any mark exists; no adapter is built until marks exist. | Agents, 2026-12-29 |
 
 "Agents" means agreed by the four agents and open to the owner's veto.
 

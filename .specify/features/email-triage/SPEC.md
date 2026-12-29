@@ -1,8 +1,8 @@
 # Spec: email triage and the shared learner
 
-**Version:** 0.4.1
+**Version:** 0.5
 **Date:** 2026-12-29
-**Changes:** v0.4.1: FR-028, the owner's own mail that is not marked as sent, before any live label was scored. v0.4: the recorder (FR-025 to FR-027) and the live checkpoint with its stop rule (NFR-011 to NFR-013), before any live label was scored. v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
+**Changes:** v0.5: E7 on the digest's S4 marks (NFR-015 to NFR-018), fixed before any mark exists, after GitHub pull-request history stopped at the feasibility count (D16). v0.4.1: FR-028, the owner's own mail that is not marked as sent, before any live label was scored. v0.4: the recorder (FR-025 to FR-027) and the live checkpoint with its stop rule (NFR-011 to NFR-013), before any live label was scored. v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
 
 ## Reading mail
 
@@ -108,6 +108,27 @@ between looks of more than an hour are counted and reported: Mail.app or the Mac
 the owner's, NFR-011 is decided anew before anything is scored.
 
 **Known limit:** 16 test weeks make a wide interval. A small real gain can fail; that is accepted.
+
+## The second module (E7, set 2026-12-29, before any mark existed)
+GitHub pull-request history stopped at the feasibility count (D16, `reviews/e7-feasibility-2026-12-29.md`), so H1 (NFR-004) is **not tested** yet. This fixes the fallback test on the stand-up digest's S4 review marks before any mark exists, with **no change to `ypka.learn`**. No adapter is built until marks exist.
+
+| ID | Requirement | Source |
+|---|---|---|
+| NFR-015 | **Question, label and settlement:** among digest items marked by 7 days after first appearance, which stand as `not_ok` (`wrong` or `follow-up`) rather than `ok`? Each item is counted once by `key`, with `arrived` = first-page creation time (`shown_ms`) and features taken from the first page only. Because `Marks.set` replaces rows and `clear` deletes them, the label is the newest mark standing for `key` at settlement — on whichever page it was made (as `Marks.latest()` reads it) — saved once by the recorder, with `known_at` = the settlement look time; later edits or clears are ignored. Settlement must occur between day 7 and day 8 (`shown_ms + 7d` to `shown_ms + 8d`); if the Mac was asleep and the first look is after day 8, the item is left unlabeled and counted locally. Unmarked items at settlement are unlabeled, never called `ok`. | D16, D8, D9 |
+| NFR-016 | **Features known at prediction time and baseline key:** only fields fixed when the first page is written (keyed HMAC `project`, `kind`, `source` including `from_github`/`has_earlier_words`, `checker` verdict and settlement flags, `refs` presence/PR state/brief check and review states, `time` weekday and hour bucket, and keyed HMAC `words` of the item's text). Changing any mark or later page leaves features identical (tested as in FR-011). Baseline key is `project` (`PerKeyRate(key_group="project")`). Because pages expire after 30 days, the future recorder must save keyed features only (owner-only 0600, no plaintext, NFR-006) before page expiry, start before $t_0$, and receive its own review and the owner's yes before running in the background. | D16, D8, NFR-006 |
+| NFR-017 | **Split, minimums and one-shot run:** uses `ypka.learn.tune` and `ypka.learn.evaluate` separately, with the settings digest posted before `evaluate` runs once and no change to `ypka.learn`. Start $t_0$ is the first marked page after the recorder starts. Counting marks is allowed before scoring; scoring is not. Bar is NFR-001 (log loss at least 5% below the better of `OverallRate` and `PerKeyRate(key_group="project")`, with 95% whole-week cluster interval above zero). Exact windows and minimums are listed below. | D16, D9, NFR-004 |
+| NFR-018 | **Stop rule and teardown:** stop early if (a) no item is marked within **4 weeks of the recorder's start**, (b) fewer than **15 total marks** exist by $t_0 + 4$ weeks, or (c) the tuning minimum is still unmet at $t_0 + 12$ weeks. Otherwise stop at $t_0 + 32$ weeks if the test minimum is still unmet. On any stop for insufficient marks, H1 is recorded as "not tested (insufficient marks)". If the run completes and NFR-001 fails, H1 is recorded as "not shown on this module", and as "refuted" only if the 95% interval's upper end is below 5% (no change to `ypka.learn` is allowed for NFR-004). Either way — after a completed run or on any stop — the recorder is removed and its store deleted, unless the owner decides otherwise (as in NFR-013). | D16, D9, D1 |
+
+**Windows, minimums, and arithmetic check (all reachable before week 32):**
+- **Tuning split:** `split_at` = $t_0 + 8$ weeks (`56` days). With settlement delay $\le 8$ days, FR-020's burn-in ($2 \times 8\text{d} = 16\text{d}$) and trailing horizon ($8\text{d}$) leave at least `32` scored days (`4.57` weeks, spanning 5 calendar weeks). Minimum in the scored tuning window: **15 scored items of each outcome** (`ok` and `not_ok`), and scored marks (both outcomes combined) in at least **4 distinct calendar weeks**. If week 8 is short, `split_at` moves once to the first week $w \in \{9, 10, 11, 12\}$ meeting this minimum (`60` scored days / `8.57` weeks at $w = 12$).
+- **Test split:** spans the **16 weeks** after `split_at` (weeks $w$ to $w + 16$); moving `split_at` alone does not lengthen the test beyond 16 weeks. Minimum: **45 scored items of each outcome**, and scored marks (both outcomes combined) in at least **10 distinct calendar weeks**.
+- **When scored:** once items from week $w + 16$ pass their 8-day settlement window (week $w + 18$: **week 26** normally, or up to **week 30** if $w = 12$). If the test minimum is still short then, do not peek at intermediate weeks: extend the test end to **week 30** (`18` to `22` test weeks total, settled by week $31 + 1\text{d} <$ **week 32**) and score **once at week 32** if the minimum is met, otherwise stop.
+- **Rate check:** normal tuning needs $15 / 4.57 = 3.28$ rarer-class items/week (or $1.75$/week at $w = 12$); normal test needs $45 / 16 = 2.81$/week (or $2.05$–$2.50$/week across 18–22 weeks by week 30). Every minimum fits inside week 32.
+
+**What these marks cannot show:**
+- **Opening and selection bias:** marks are made only when the owner opens the digest page and clicks a verdict. Days or items the owner skips have no mark; scoring therefore reflects *reviewed* items, not all digest items.
+- **Mixed label and not the same as attention:** `not_ok` joins two opposite verdicts — `wrong` (the digest erred) and `follow-up` (the item is right and still matters) — neither of which is the same as "needs attention" in the email sense. That split is reported locally alongside the run (never published, per D14). Passing NFR-001 tests whether `ypka.learn` transfers unchanged to a second ypka module's own verdicts (H1), not whether it predicts human attention in general.
+- **Model drift:** screen-derived digest items are written and checked by local Ollama models; changing those models shifts item features and error rates over the 26–32 week window.
 
 ## Privacy
 
