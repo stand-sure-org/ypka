@@ -51,7 +51,7 @@ class FakeIndex:
         message_id: int,
         at: int,
         *,
-        sender: str = "ann@example.com",
+        sender: str | None = None,
         subject: str = "Release plan",
         account: str = LISTED,
         box: str = "All%20Mail",
@@ -62,6 +62,7 @@ class FakeIndex:
         thread: int | None = None,
         **columns: int | None,
     ) -> int:
+        sender = sender or ("owner@example.com" if sent else "ann@example.com")
         who = self.db.execute("INSERT INTO addresses (address) VALUES (?)", (sender,)).lastrowid
         what = self.db.execute("INSERT INTO subjects (subject) VALUES (?)", (subject,)).lastrowid
         values = {

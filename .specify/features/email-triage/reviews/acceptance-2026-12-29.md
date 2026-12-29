@@ -27,3 +27,4 @@ the run, and the run printed the same one.
 - Mail marked "answered" with no reply found is left out.
 - "Replied" is one action. Nothing here says anything about archive, delete or flag.
 - A reply is learned when it is sent, "no reply" only after 7 days, so recent rates run a little high for the learner and the baselines alike.
+- Found after the run: a few copies of the owner's own mail were read as received mail (SPEC FR-028). They are under 1% of the mail and of the replies, so the result stands. It was not run again.
