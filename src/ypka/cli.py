@@ -7,17 +7,20 @@ import argparse
 import asyncio
 import contextlib
 import os
+import shlex
+import signal
 import sys
 import time
 import webbrowser
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
+from datetime import time as clock
 from pathlib import Path
 
 from nats.errors import Error as NatsError
 
-from ypka.digest import config, run, seesaw
+from ypka.digest import config, daily, run, seesaw
 from ypka.digest.facts import GitHubModule
 from ypka.digest.group import group
 from ypka.digest.model import ModelDown, Ollama
@@ -35,6 +38,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("status", help="what is saved for the next page")
     commands.add_parser("review", help="mark the pages' items in the browser, until ctrl-c")
     commands.add_parser("serve", help="let a local agent read the pages, over MCP on stdin")
+    each = commands.add_parser("daily", help="for launchd, every hour: collect, and one page a day")
+    each.add_argument("--at", type=clock.fromisoformat, default=clock(7), help="default: 07:00")
+    each.add_argument(
+        "--through", type=shlex.split, default=[], help='what sets the secrets, "fnox exec --"'
+    )
     args = parser.parse_args(argv)
     directory = default_dir()
     if args.command == "status":
@@ -43,10 +51,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _serve(directory)
     if args.command == "review":
         return _review(directory)
+    if args.command == "daily":
+        return _daily(directory, args.through, args.at)
     try:
         with locked(directory):
             return _run(directory, collect=args.command != "page", page=args.command != "collect")
-    except (Busy, ValueError) as exc:
+    except Busy as exc:
+        return _fail(str(exc), daily.BUSY)
+    except ValueError as exc:
         return _fail(str(exc), 2)
     except (ModelDown, run.NothingRead) as exc:
         return _fail(f"{exc}. Nothing was deleted; run ypka digest page to try again", 1)
@@ -57,12 +69,21 @@ def _fail(message: str, code: int) -> int:
     return code
 
 
+def _daily(directory: Path, through: Sequence[str], at: clock) -> int:
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that the half that runs ends too
+    now = datetime.now().astimezone()
+    print(f"{now:%Y-%m-%d %H:%M}", flush=True)
+    digest = [*through, daily.own_command(), "digest"]
+    return daily.tick(
+        directory, digest, now=now, at=at, run=daily.run_child, notify=daily.notify_owner
+    )
+
+
 def _run(directory: Path, *, collect: bool, page: bool) -> int:
     models = None
     if page:  # a wrong setting is found before anything is done
         settings = config.load(directory)
         models = [Ollama(settings.ollama, name) for name in (settings.writer, settings.checker)]
-    problems: list[str] = []
     code = 0
     if collect:
         password = os.environ.get(seesaw.PASSWORD_ENV)
@@ -75,12 +96,14 @@ def _run(directory: Path, *, collect: bool, page: bool) -> int:
         except (NatsError, OSError) as exc:  # the type only: a message can hold the address
             return _fail(f"cannot read SeeSaw's memos ({type(exc).__name__})", 1)
         print(", ".join(f"{n} {what}" for what, n in sorted(outcomes.items())) or "nothing new")
+        problems: list[str] = []
         if expired:
             late = f"{expired} event(s) over 48 hours old were deleted, never used in a page."
             print(late)
             problems.append(late)
         if outcomes["lost"]:
             problems.append(f"{outcomes['lost']} memo(s) could not be saved.")
+        _report(directory, problems)
         code = 1 if outcomes["lost"] or outcomes["settle_error"] else 0
     if models is None:
         return code
@@ -98,9 +121,11 @@ def _run(directory: Path, *, collect: bool, page: bool) -> int:
             settings.projects,
             *models,
             now=datetime.now().astimezone(),
-            problems=problems,
+            problems=store.problems(),
             github=github,
         )
+        if result is not None:
+            store.forget_problems()
     finally:
         store.close()
     if result is None:
@@ -110,6 +135,18 @@ def _run(directory: Path, *, collect: bool, page: bool) -> int:
     print(f"{result.used} events used, {result.held} kept for the next page")
     print(result.path)
     return code
+
+
+def _report(directory: Path, problems: Sequence[str]) -> None:
+    """Kept for the next page, which may be another run's."""
+    if not problems:
+        return
+    store = Store(directory)
+    try:
+        for problem in problems:
+            store.report(problem)
+    finally:
+        store.close()
 
 
 async def _collect(directory: Path, url: str, password: str) -> tuple[Counter[str], int]:

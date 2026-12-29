@@ -63,6 +63,7 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS event (id TEXT PRIMARY KEY, ts_ms INTEGER NOT NULL,"
                 " app TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, text TEXT NOT NULL)"
             )
+            self._db.execute("CREATE TABLE IF NOT EXISTS problem (text TEXT NOT NULL)")
 
     def save(self, memo: Mapping[str, Any], payload: Mapping[str, Any] | None) -> None:
         """One committed row per memo id. A repeat changes nothing, except that a payload
@@ -95,6 +96,19 @@ class Store:
             return self._db.execute(
                 "DELETE FROM event WHERE ts_ms < ?", (now_ms - KEEP_MS,)
             ).rowcount
+
+    def report(self, problem: str) -> None:
+        """For the next page, which another run may write. Counts only, no captured text."""
+        with self._db:
+            self._db.execute("INSERT INTO problem VALUES (?)", (problem,))
+
+    def problems(self) -> list[str]:
+        return [text for (text,) in self._db.execute("SELECT text FROM problem ORDER BY rowid")]
+
+    def forget_problems(self) -> None:
+        """Once a page has said them. No other run adds one meanwhile: there is a lock."""
+        with self._db:
+            self._db.execute("DELETE FROM problem")
 
     def close(self) -> None:
         self._db.close()

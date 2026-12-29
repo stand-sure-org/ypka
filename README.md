@@ -14,6 +14,10 @@ uv run ypka digest review                 # mark the items in the browser, until
 uv run ypka digest status                 # counts only
 ```
 
+To have it run by itself on a Mac, with a page at 07:00 or when the Mac next wakes: `deploy/app.sh digest install <commit>`,
+which needs pyxis and a signing identity. It starts every hour, since SeeSaw keeps its
+memos for 24 hours only, and tells you when two runs in a row fail. The log is `~/Library/Logs/ypka-digest.log`.
+
 `collect` and `page` run each half alone. The page needs [Ollama](https://ollama.com) with two local models,
 and `~/Library/Application Support/ypka/digest/config.toml`:
 

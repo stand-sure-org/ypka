@@ -1,8 +1,8 @@
 # Decision: stand-up digest
 
-**Version:** 0.9 (the review pass is accepted)
+**Version:** 0.10 (a daily run)
 **Date:** 2026-12-29
-**Changes:** v0.9: D17 and D18 are the owner's; the verdict on the review page. v0.8: D17 and D18. v0.7: D15 says what "serious" means. v0.6: D11 is the owner's. v0.5: D14 to D16. v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
+**Changes:** v0.10: D19, which replaces the answer to Q2. v0.9: D17 and D18 are the owner's; the verdict on the review page. v0.8: D17 and D18. v0.7: D15 says what "serious" means. v0.6: D11 is the owner's. v0.5: D14 to D16. v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
 
 ## Use case
 The owner runs many coding agents. They will hold a stand-up of their own (agents only; part of the
@@ -35,6 +35,7 @@ answers three questions:
 | D16 | **The first agent is a small one of ypka's own**, on a local Ollama model that Claude picks. | Owner, 2026-12-28 |
 | D17 | **A mark on pending work acts on it.** `ok` or `wrong` ends it, `follow-up` keeps it until the next mark. An item without a mark is carried over as before (D14). | Owner, 2026-12-29 |
 | D18 | **Something missed is counted, not described**, since words would be text that outlives the page (Q4). | Owner, 2026-12-29 |
+| D19 | **The digest runs by itself**, with a page at 07:00 or when the Mac next wakes, without waiting for the stand-up. A missed day is lost for good. | Owner, 2026-12-29 |
 
 **The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from. The first page with GitHub's facts, later that day, was correct and complete.
 
@@ -50,7 +51,7 @@ answers three questions:
 | ID | Question | Answer (owner, 2026-12-27) |
 |---|---|---|
 | Q1 | May the digest read GitHub? | Yes. Through a GitHub module, which is public (D7) |
-| Q2 | When should it be ready? | No fixed time: stand-ups are for agents only, are not built yet, and will be part of the cygnus/roci system. Until then the owner runs it by hand |
+| Q2 | When should it be ready? | No fixed time: stand-ups are for agents only, are not built yet, and will be part of the cygnus/roci system. Until then the owner runs it by hand. Since 2026-12-29: at 07:00 (D19) |
 | Q3 | May agents read it, or only you? | No opinion. Default: only the owner until the stand-up exists, because of Q6. Since then: a local agent too (D10) |
 | Q4 | How long are digests kept? | Asked what this is about. It is about **privacy**: a digest outlives the captured text it came from, which is gone in 24 hours. Storage is tiny, and it uses no model context unless an agent reads it. Ten digests are needed to judge quality. Default: 30 days for pages and their items; marks are kept longer, as ids and verdicts without text |
 | Q5 | How do you want to mark the review pass? | In a UI (D9) |
