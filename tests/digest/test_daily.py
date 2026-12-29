@@ -48,12 +48,12 @@ class Mac:
                 self.page(now)
             return code
 
-        def notify(text):
+        def tell(text):
             self.told.append(text)
             return self.can_tell
 
         command = ["ypka", "digest"]
-        return tick(self.directory, command, now=now, at=SEVEN, run=run, notify=notify)
+        return tick(self.directory, command, now=now, at=SEVEN, run=run, tell=tell)
 
 
 def test_it_collects_every_hour_and_writes_one_page_a_day(mac):
@@ -150,6 +150,43 @@ def test_a_streak_file_that_cannot_be_read_counts_as_none(mac):
     mac.codes["collect"] = 1
     assert mac.hour(at(1)) == 1
     assert mac.told == []
+
+
+# telling the owner -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def shown(monkeypatch):
+    """What macOS would show."""
+    texts = []
+    monkeypatch.setattr(daily, "notify", lambda text: texts.append(text) or True)
+    return texts
+
+
+def program(directory, body, mode=0o700):
+    path = directory / "tell"
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(mode)
+
+
+def test_without_a_program_of_the_owners_macos_shows_it(tmp_path, shown):
+    assert daily.tell_owner(tmp_path, "words")
+    assert shown == ["words"]
+
+
+def test_the_owners_program_gets_the_words_as_one_argument(tmp_path, shown):
+    program(tmp_path, f'printf "%s|%s" "$#" "$1" > "{tmp_path}/got"')
+    assert daily.tell_owner(tmp_path, "two words; $HOME")
+    assert (tmp_path / "got").read_text() == "1|two words; $HOME"
+    assert shown == []
+
+
+@pytest.mark.parametrize(("body", "mode"), [("exit 1", 0o700), ("exit 0", 0o600)])
+def test_a_program_that_fails_leaves_it_to_macos(tmp_path, shown, capsys, body, mode):
+    program(tmp_path, body, mode)
+    assert daily.tell_owner(tmp_path, "words")
+    assert shown == ["words"]
+    assert "tell failed" in capsys.readouterr().out
 
 
 # the programs ----------------------------------------------------------------------------------

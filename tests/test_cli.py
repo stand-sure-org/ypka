@@ -188,7 +188,7 @@ def test_a_page_that_fails_keeps_what_was_lost(ready, directory, monkeypatch):
 def test_daily_runs_our_own_digest_through_the_secret_tool(directory, monkeypatch):
     seen = {}
 
-    def tick(where, digest, *, now, at, run, notify):
+    def tick(where, digest, *, now, at, run, tell):
         seen.update(where=where, digest=digest, at=at)
         return 0
 

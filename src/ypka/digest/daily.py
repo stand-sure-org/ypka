@@ -35,7 +35,7 @@ SAID = {
 }
 
 Run = Callable[[Sequence[str], float], int]
-Notify = Callable[[str], bool]
+Tell = Callable[[str], bool]
 
 
 def due(pages: Path, now: datetime, at: time) -> bool:
@@ -48,7 +48,7 @@ def due(pages: Path, now: datetime, at: time) -> bool:
 
 
 def tick(
-    directory: Path, digest: Sequence[str], *, now: datetime, at: time, run: Run, notify: Notify
+    directory: Path, digest: Sequence[str], *, now: datetime, at: time, run: Run, tell: Tell
 ) -> int:
     """``digest`` is the command that ``collect`` or ``page`` is added to."""
     failed = None
@@ -67,7 +67,7 @@ def tick(
         streak.unlink(missing_ok=True)
         return 0
     count = _count(streak) + 1
-    if count % REMIND_EVERY == REPORT_AT and not notify(SAID[failed]):
+    if count % REMIND_EVERY == REPORT_AT and not tell(SAID[failed]):
         print("the owner could not be told; the next failure tries again", flush=True)
         count -= 1
     private_dir(directory)
@@ -117,7 +117,26 @@ def _safe(lines: Sequence[str]) -> list[str]:
     return kept
 
 
-def notify_owner(text: str) -> bool:
+def tell_owner(directory: Path, text: str) -> bool:
+    """Through the owner's own program ``tell`` in the digest's directory, if there is one: macOS
+    hides a notification while a Focus is on. It is not a setting, so that a config that cannot be
+    read does not silence it."""
+    program = directory / "tell"
+    if program.exists():
+        try:
+            done = subprocess.run(  # noqa: S603 - the owner's, in a directory only they can write
+                [program, text], stdin=subprocess.DEVNULL, capture_output=True, timeout=60
+            )
+            if done.returncode == 0:
+                return True
+            why = f"exit code {done.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            why = type(exc).__name__
+        print(f"tell failed ({why}), so macOS shows it", flush=True)
+    return notify(text)
+
+
+def notify(text: str) -> bool:
     script = 'on run argv\ndisplay notification (item 1 of argv) with title "ypka digest"\nend run'
     try:
         done = subprocess.run(  # noqa: S603

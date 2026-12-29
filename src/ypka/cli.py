@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import time as clock
+from functools import partial
 from pathlib import Path
 
 from nats.errors import Error as NatsError
@@ -74,9 +75,8 @@ def _daily(directory: Path, through: Sequence[str], at: clock) -> int:
     now = datetime.now().astimezone()
     print(f"{now:%Y-%m-%d %H:%M}", flush=True)
     digest = [*through, daily.own_command(), "digest"]
-    return daily.tick(
-        directory, digest, now=now, at=at, run=daily.run_child, notify=daily.notify_owner
-    )
+    tell = partial(daily.tell_owner, directory)
+    return daily.tick(directory, digest, now=now, at=at, run=daily.run_child, tell=tell)
 
 
 def _run(directory: Path, *, collect: bool, page: bool) -> int:
