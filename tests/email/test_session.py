@@ -17,6 +17,7 @@ from ypka.email.session import (
     OPENED,
     Refused,
     check,
+    corrected,
     delays,
     result,
     run,
@@ -349,6 +350,66 @@ def test_a_perfect_session_passes(tmp_path):
     assert out["passes"] is True
     assert (out["right"], out["wrong"], out["missed"]) == (20, 0, 0)
     assert "example" not in json.dumps(out)
+
+
+def slips(tmp_path, instead, **more):
+    """A session in which the owner opened another message than the one named, in some windows."""
+
+    def react(mac, text):
+        if text in KEYS:
+            mac.facts[KEYS[instead.get(text, text)]] |= {"read"}
+
+    return go(tmp_path, Mac(react), **more)
+
+
+def test_a_message_opened_instead_of_the_one_named_becomes_the_key(tmp_path):
+    slip = {"open one": "open eighteen", "open four": "open eleven"}
+    path = slips(tmp_path, slip)
+    assert corrected(path) == slip
+    names = {key: name for name, key in KEYS.items()}
+    sights = [
+        seen(int(x["at"]) + 2, f"{WORDS[slip.get(n, n)]} - {ME} - Gmail - Google Chrome")
+        for x in lines(path)
+        if x["what"] == "did" and (n := names[x["message"]])
+    ]
+    mail = [Message(k, k, frozenset({ME}), WORDS[n], 0) for n, k in KEYS.items()]
+    out = result(path, sights, mail)
+    assert (out["passes"], out["right"], out["corrected"]) == (True, 20, slip)
+    assert (out["as_named"]["right"], out["as_named"]["wrong"]) == (18, 2)
+
+
+@pytest.mark.parametrize(
+    "instead",
+    [
+        {},
+        {"open six": "open two"},  # read already, so the index cannot tell
+    ],
+)
+def test_the_key_stays_as_named_if_the_index_does_not_show_another(tmp_path, instead):
+    assert corrected(slips(tmp_path, instead)) == {}
+
+
+def test_two_messages_opened_early_in_one_window_do_not_change_its_key(tmp_path):
+    def react(mac, text):
+        for name in ("open nine", "open ten") if text == "open two" else (text,):
+            if name in KEYS:
+                mac.facts[KEYS[name]] |= {"read"}
+
+    assert corrected(go(tmp_path, Mac(react))) == {}
+
+
+def test_a_message_read_before_the_start_does_not_change_the_key(tmp_path):
+    mac = Mac()
+    mac.facts[KEYS["open nine"]] |= {"read"}
+    assert corrected(go(tmp_path, mac)) == {}
+
+
+def test_the_key_is_not_final_while_the_index_is_watched(tmp_path):
+    path = go(tmp_path, Mac())
+    session._watched(path)
+    path.write_text("\n".join(path.read_text().splitlines()[:-1]) + "\n")
+    with pytest.raises(Refused):
+        session._watched(path)
 
 
 def test_an_unfinished_session_is_not_scored(tmp_path):

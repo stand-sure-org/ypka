@@ -255,8 +255,8 @@ def score(found: Iterable[Match], openings: Sequence[Opening], client: Client, e
     """How well a session's openings were recognized. Each lasts until the next, the last until
     ``end``. Raises ``ValueError`` for a session that cannot be judged."""
     ordered = sorted(openings, key=lambda o: o.at)
-    if len({o.message for o in ordered}) < len(ordered):
-        raise ValueError("a session opens each message once")
+    if any(a.message == b.message for a, b in pairwise(ordered)):
+        raise ValueError("a session does not open one message twice in a row")
     starts = [o.at for o in ordered] + [end]
     if any(b - a < APART_S for a, b in pairwise(starts)):
         raise ValueError(f"a session leaves {APART_S:.0f} s after each opening")

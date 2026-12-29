@@ -261,13 +261,36 @@ def span(path: Path) -> tuple[float, float]:
     return lines[0]["at"], next(x["at"] for x in lines if x["what"] == "done")
 
 
+def corrected(path: Path) -> dict[str, str]:
+    """The windows in which the owner opened another message than the one named, by the index alone:
+    its name for each. A window changes only if its message was never read, and exactly one message
+    was read before its own word while this was the latest such window. Else the key stays."""
+    lines = _finished(path)
+    did = [x for x in lines if x["what"] == "did"]
+    read = {x["message"]: float("-inf") for x in lines if x["what"] == "read before"}
+    for x in lines:
+        if x["what"] == "change" and x["fact"] == "read" and x["on"]:
+            read.setdefault(x["message"], x["at"])
+    empty = [x for x in did if x["message"] not in read]
+    early: dict[str, list[str]] = {}
+    for x in did:
+        at = read.get(x["message"], float("inf"))
+        if at < x["at"] and (windows := [w for w in empty if w["at"] <= at]):
+            early.setdefault(windows[-1]["name"], []).append(x["name"])
+    return {window: names[0] for window, names in early.items() if len(names) == 1}
+
+
 def result(
     path: Path, sightings: Sequence[Sighting], messages: Sequence[Message]
 ) -> dict[str, Any]:
     """NFR-009 for one client. ``messages`` is all received mail, so that a wrong match can show."""
     lines = _finished(path)
     client = cast(Client, lines[0]["client"])
-    openings = [Opening(x["message"], x["at"]) for x in lines if x["what"] == "did"]
+    did = [x for x in lines if x["what"] == "did"]
+    key = {x["name"]: x["message"] for x in did}
+    other = corrected(path)
+    named = [Opening(x["message"], x["at"]) for x in did]
+    openings = [Opening(key[other.get(x["name"], x["name"])], x["at"]) for x in did]
     mine = [s for s in sightings if client_of(s) == client]
     found = match(mine, messages)
     judged = score(found.matches, openings, client, span(path)[1])
@@ -275,6 +298,8 @@ def result(
         "client": client,
         **asdict(judged),
         "passes": judged.passes,
+        "corrected": other,
+        "as_named": asdict(score(found.matches, named, client, span(path)[1])),
         "sightings": len(mine),
         "ambiguous": found.ambiguous,
         "other_account": found.other_account,
@@ -407,17 +432,28 @@ def _main(args: Sequence[str]) -> object:
             return {"held": f"{kind}, {client}"}
         case ["score" | "score-repeat" as which, client]:
             path = _log(home, "openings" if which == "score" else "repeat", client)
+            _watched(path)
             since, until = span(path)
             if time.time() < until + LAG_S:
                 raise Refused("its last events may not have arrived yet; wait two minutes")
             sightings = asyncio.run(_seen(since, until))
             account = _finished(path)[0]["account"]
             return result(path, sightings, received(index.read(mail_index, [account])))
+        case ["key" | "key-repeat" as which, client]:
+            path = _log(home, "openings" if which == "key" else "repeat", client)
+            _watched(path)
+            return {"corrected": corrected(path)}
         case ["delays", client]:
             return delays(_log(home, "actions", client))
     raise Refused(
-        "usage: session subjects|check|openings|repeat|actions|score|score-repeat|delays [client]"
+        "usage: session subjects|check|openings|repeat|actions|key|key-repeat|score|score-repeat|"
+        "delays [client]"
     )
+
+
+def _watched(path: Path) -> None:
+    if not any(x["what"] == "end" for x in _finished(path)):
+        raise Refused("the index is still being watched, so the key is not final")
 
 
 def _log(home: Path, kind: str, client: str) -> Path:
