@@ -195,6 +195,26 @@ def test_an_interrupted_session_can_be_done_again(tmp_path):
     assert lines(go(tmp_path, Mac()))[-1]["what"] == "end"
 
 
+def test_the_repeat_opens_each_message_once_in_another_order(tmp_path):
+    named = [x["name"] for x in lines(go(tmp_path, Mac(), kind="repeat")) if x["what"] == "did"]
+    assert sorted(named) == sorted(session.OPENED)
+    assert all(a != b for a, b in zip(named, session.OPENED, strict=True))
+    assert not set(pairwise(named)) & set(pairwise(session.OPENED))
+
+
+def test_the_repeat_is_refused_before_the_voice_if_a_message_is_read(tmp_path):
+    """The index could not show then that the owner opened another one than was named."""
+    mac = Mac()
+    mac.facts[KEYS["open six"]] |= {"read"}
+    with pytest.raises(Refused, match=r"^1 of"):
+        go(tmp_path, mac, kind="repeat")
+    assert mac.said == []
+
+
+def test_the_repeat_needs_the_same_messages_and_no_others():
+    assert session.needed("repeat", "gmail web") == session.needed("openings", "gmail web")
+
+
 def test_a_session_does_not_start_before_the_index_can_be_read(tmp_path):
     mac = Mac()
     good, calls = mac.look, []

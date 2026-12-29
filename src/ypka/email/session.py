@@ -83,6 +83,8 @@ _HARD = {
     "a title bar may cut it before it ends",
 }
 OPENED = tuple(f"open {n}" for n in _NUMBERS)
+AGAIN = tuple(OPENED[(7 * n + 11) % 20] for n in range(20))
+"""The order of the repeat: each message once, none in its first place or next to its neighbour."""
 ACTIONS: dict[str, tuple[str, ...]] = {
     "gmail web": ("open", "flag", "archive", "trash", "reply"),
     "mail app": ("open", "flag", "archive", "trash", "reply"),
@@ -114,7 +116,7 @@ def subjects() -> dict[str, str]:
 
 def needed(kind: str, client: str) -> list[str]:
     """The names of the test messages one session uses. An earlier one may have trashed its own."""
-    return list(OPENED) if kind == "openings" else [f"{client} {a}" for a in ACTIONS[client]]
+    return [f"{client} {a}" for a in ACTIONS[client]] if kind == "actions" else list(OPENED)
 
 
 def check(mail: Iterable[index.Message], names: Iterable[str] | None = None) -> dict[str, str]:
@@ -214,13 +216,15 @@ def run(
         else:
             raise IndexChanged("Mail.app's index cannot be read now")
         before = first
+        if kind == "repeat" and (n := sum("read" in facts for facts in before.values())):
+            raise Refused(f"{n} of the test messages are read; mark them all unread first")
         for key, facts in before.items():
             if "read" in facts:
                 note("read before", message=key)
         say(f"Ready with {client}. Show the list of test messages. Starting in ten seconds.")
         wait(READY_S)
-        if kind == "openings":
-            for name in OPENED:
+        if kind != "actions":
+            for name in AGAIN if kind == "repeat" else OPENED:
                 note("did", message=keys[name], name=name)  # first: the owner may be quick
                 say(name)
                 wait(OPEN_S)
@@ -392,8 +396,8 @@ def _main(args: Sequence[str]) -> object:
     if args == ["check"]:
         return {"test messages found": len(receiving(mail_index, accounts, subjects())[1])}
     match args:
-        case ["openings" | "actions" as kind, client]:
-            allowed = get_args(Client.__value__) if kind == "openings" else ACTIONS
+        case ["openings" | "repeat" | "actions" as kind, client]:
+            allowed = ACTIONS if kind == "actions" else get_args(Client.__value__)
             if client not in allowed:
                 raise Refused(f"{kind} knows these clients: {', '.join(allowed)}")
             account, keys = receiving(mail_index, accounts, needed(kind, client))
@@ -401,8 +405,8 @@ def _main(args: Sequence[str]) -> object:
             look = _look(mail_index, [account])
             run(path, client, kind, keys, look, say=_say, account=account)
             return {"held": f"{kind}, {client}"}
-        case ["score", client]:
-            path = _log(home, "openings", client)
+        case ["score" | "score-repeat" as which, client]:
+            path = _log(home, "openings" if which == "score" else "repeat", client)
             since, until = span(path)
             if time.time() < until + LAG_S:
                 raise Refused("its last events may not have arrived yet; wait two minutes")
@@ -411,7 +415,9 @@ def _main(args: Sequence[str]) -> object:
             return result(path, sightings, received(index.read(mail_index, [account])))
         case ["delays", client]:
             return delays(_log(home, "actions", client))
-    raise Refused("usage: session subjects|check|openings|actions|score|delays [client]")
+    raise Refused(
+        "usage: session subjects|check|openings|repeat|actions|score|score-repeat|delays [client]"
+    )
 
 
 def _log(home: Path, kind: str, client: str) -> Path:
