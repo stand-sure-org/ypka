@@ -14,8 +14,10 @@ from ypka.email.exposure import (
     Sighting,
     exposures,
     match,
+    received,
     score,
 )
+from ypka.email.index import Message as Stored
 
 ME = "me@example.com"
 GMAIL = "https://mail.google.com/mail/u/0/"
@@ -29,8 +31,8 @@ def other(at):
     return Sighting(f"s{at}", at, "Ghostty", None, "~/work")
 
 
-def mail(key, subject, arrived=0, thread=None, account=ME):
-    return Message(key, thread or key, account, subject, arrived)
+def mail(key, subject, arrived=0, thread=None, own=ME):
+    return Message(key, thread or key, own, subject, arrived)
 
 
 LUNCH = mail("m1", "Lunch on Friday")
@@ -100,11 +102,17 @@ def test_re_inbox_is_a_message():
 def test_an_account_that_is_not_read_does_not_lend_its_titles():
     seen = Sighting("s", 10, "Google Chrome", GMAIL, "Lunch on Friday - you@example.net - Gmail")
     got = match([seen], [LUNCH])
-    assert (got.matches, got.unmatched) == ((), 1)
+    assert (got.matches, got.unmatched, got.other_account) == ((), 0, 1)
+
+
+def test_capitals_in_an_address_do_not_matter():
+    assert keys(
+        [gmail(10, "Lunch on Friday")], [mail("m1", "Lunch on Friday", own="Me@Example.com")]
+    )
 
 
 def test_the_account_tells_two_messages_with_one_subject_apart():
-    both = [mail("a", "Daily report"), mail("b", "Daily report", account="you@example.net")]
+    both = [mail("a", "Daily report"), mail("b", "Daily report", own="you@example.net")]
     assert keys([gmail(10, "Daily report")], both) == ["a"]
 
 
@@ -140,6 +148,74 @@ def test_the_same_subject_in_two_threads_is_counted_and_not_guessed():
 def test_a_message_without_a_subject_is_never_matched(subject):
     seen = Sighting("s", 10, "Mail", None, subject)
     assert match([seen], [mail("m", subject)]).matches == ()
+
+
+# --- from Mail.app's index ---
+
+
+def stored(number, sender="ann@example.org", account="A", sent=False, **more):
+    fields = {"at": number, "subject": "Lunch", "thread": 1, "in_list": False} | more
+    return Stored(
+        message_id=number, account=account, sender=sender, sent=sent, unsubscribe=False,
+        refs=frozenset(), inbox=True, answered=False, **fields,
+    )  # fmt: skip
+
+
+def sent(*senders, account="A"):
+    return [stored(100 + n, s, account, sent=True) for n, s in enumerate(senders)]
+
+
+def test_an_accounts_address_is_the_one_most_of_its_sent_mail_is_from():
+    got = received(
+        [
+            stored(1),
+            *sent("Me@Example.com", ME, "alias@example.org"),
+            stored(4, account="B"),
+            *sent("you@example.net", account="B"),
+        ]
+    )
+    assert [(m.key, m.arrived, m.address) for m in got] == [
+        ("1", 1, ME),
+        ("4", 4, "you@example.net"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "senders", [(), (ME, "alias@example.org")], ids=["nothing sent", "no majority"]
+)
+def test_an_account_whose_address_is_not_clear_matches_nothing(senders):
+    got = match([gmail(10, "Lunch")], received([stored(1), *sent(*senders)]))
+    assert (got.matches, got.other_account) == ((), 1)
+
+
+def test_two_accounts_with_one_address_match_nothing():
+    both = [stored(1), *sent(ME), stored(2, account="B"), *sent(ME, account="B")]
+    assert {m.address for m in received(both)} == {""}
+
+
+def test_a_stray_sender_does_not_lend_its_account_another_ones_titles():
+    mine = received([stored(1), *sent(ME, ME, "me@work.example")])
+    seen = Sighting("s", 60, "Google Chrome", GMAIL, "Lunch - me@work.example - Gmail")
+    got = match([seen], mine)
+    assert (got.matches, got.other_account) == ((), 1)
+
+
+@pytest.mark.parametrize("none", [0, -1])
+def test_mail_in_no_thread_is_not_one_thread(none):
+    two = received([stored(1, thread=none), stored(5, thread=none), *sent(ME)])
+    got = match([gmail(10, "Lunch")], two)
+    assert (got.matches, got.ambiguous) == ((), 1)
+
+
+def test_the_owners_own_reply_is_not_what_was_looked_at():
+    thread = received([stored(1), stored(5, ME, sent=True)])
+    assert keys([gmail(10, "Lunch")], thread) == ["1"]
+
+
+def test_what_is_taken_from_the_index_does_not_show_its_text():
+    shown = repr(received([stored(1), stored(5, ME, sent=True)]))
+    assert "unch" not in shown
+    assert "example" not in shown
 
 
 # --- how long: an estimate ---

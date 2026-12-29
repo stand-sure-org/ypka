@@ -6,12 +6,25 @@ dropped here.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+import asyncio
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any
 
+import nats
+from nats.errors import Error as NatsError
+
 from ypka.email.exposure import Sighting
 
+URL = "nats://127.0.0.1:4222"
+"""This Mac, and not a setting: what is on screen comes from nowhere else."""
+USER = "seesaw-consumer"
+PASSWORD_ENV = "SEESAW_NATS_CONSUMER_PASSWORD"  # noqa: S105 - the variable's name
+INBOX_PREFIX = "_INBOX_seesaw_consumer"
+CONNECT_S = 5.0
+ANSWER_S = 20.0
 PAGE = 50
 """The most Schaumbett returns to one request."""
 
@@ -21,6 +34,47 @@ Ask = Callable[[str, Mapping[str, Any]], Awaitable[Mapping[str, Any]]]
 
 class Incomplete(Exception):
     """Not everything could be read. The message quotes nothing."""
+
+
+@asynccontextmanager
+async def schaumbett(password: str) -> AsyncIterator[Ask]:
+    """Schaumbett's local service. What fails is told by its type, since a message may quote."""
+
+    async def quiet(exc: Exception) -> None:  # nats-py would log it
+        return None
+
+    # nats-py tries a server that is down many times, even with allow_reconnect off.
+    connecting = nats.connect(
+        URL,
+        user=USER,
+        password=password,
+        inbox_prefix=INBOX_PREFIX,
+        name="ypka-email",
+        allow_reconnect=False,
+        connect_timeout=CONNECT_S,
+        error_cb=quiet,
+    )
+    try:
+        nc = await asyncio.wait_for(connecting, CONNECT_S)
+    except (NatsError, OSError) as exc:  # TimeoutError is an OSError
+        raise Incomplete(f"no connection ({type(exc).__name__})") from None
+    try:
+        yield asker(nc)
+    finally:
+        with suppress(NatsError, OSError):
+            await nc.close()
+
+
+def asker(nc: Any) -> Ask:
+    async def ask(what: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        try:
+            data = json.dumps(body).encode()
+            answer = await nc.request(f"schaumbett.v1.{what}", data, timeout=ANSWER_S)
+            return json.loads(answer.data)
+        except (NatsError, OSError, ValueError) as exc:
+            raise Incomplete(f"no answer from Schaumbett ({type(exc).__name__})") from None
+
+    return ask
 
 
 async def read(ask: Ask, since: float, until: float) -> list[Sighting]:
