@@ -1,8 +1,8 @@
 # Spec: email triage and the shared learner
 
-**Version:** 0.4
+**Version:** 0.5
 **Date:** 2026-12-29
-**Changes:** v0.4: the recorder (FR-025 to FR-027) and the live checkpoint with its stop rule (NFR-011 to NFR-013), before any live label was scored. v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
+**Changes:** v0.5: E7 on the digest's S4 marks (NFR-015 to NFR-018), fixed before any mark exists, after GitHub pull-request history stopped at the feasibility count (D16). v0.4: the recorder (FR-025 to FR-027) and the live checkpoint with its stop rule (NFR-011 to NFR-013), before any live label was scored. v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
 
 ## Reading mail
 
@@ -107,6 +107,25 @@ between looks of more than an hour are counted and reported: Mail.app or the Mac
 the owner's, NFR-011 is decided anew before anything is scored.
 
 **Known limit:** 16 test weeks make a wide interval. A small real gain can fail; that is accepted.
+
+## The second module (E7, set 2026-12-29, before any mark existed)
+GitHub pull-request history stopped at the feasibility count (D16, `reviews/e7-feasibility-2026-12-29.md`), so H1 (NFR-004) is **not tested** yet. This fixes the fallback test on the stand-up digest's S4 review marks before any mark exists, with **no change to `ypka.learn`**. No adapter is built until marks exist.
+
+| ID | Requirement | Source |
+|---|---|---|
+| NFR-015 | **Question, label and horizon:** among digest items the owner marks within 7 days of the page being written, which are marked `not_ok` (`wrong` or `follow-up`) rather than `ok`? Each item is counted once, on the page where it first appeared (`key`'s page), with `arrived` = page creation time (`shown_ms`) and `known_at` = mark time (`marked_ms`). Unmarked items, marks made after 7 days, and later carried appearances of an item are left out (unlabeled, never called `ok`). | D16, D8, D9 |
+| NFR-016 | **Features known at prediction time and baseline key:** only fields fixed when the page is written (`project`, `kind`, `source` including `from_github`/`has_earlier_words`, `checker` verdict and settlement flags, `refs` presence/PR state/brief check and review states, `time` weekday and hour bucket, and keyed HMAC `words` of the item's text). Changing any mark or later page leaves features identical (tested as in FR-011). Baseline key is `project` (`PerKeyRate(key_group="project")`). Because pages expire after 30 days, the future adapter must save keyed features only (owner-only 0600, no plaintext, NFR-006) before page expiry. | D16, D8, NFR-006 |
+| NFR-017 | **Split, minimums and one-shot run:** uses `ypka.learn.tune` and `ypka.learn.evaluate` separately, with the settings digest posted before `evaluate` runs once and no change to `ypka.learn`. Start $t_0$ is the first marked page after keyed features are recorded. Tuning runs on weeks 1–8 (`split_at` = $t_0$ + 8 weeks; after the 2-week burn-in and 1-week trailing horizon of FR-020, weeks 3–7 are 5 scored tuning weeks) and needs at least **15 scored items of each outcome** (`ok` and `not_ok`) across at least **4 distinct calendar weeks**. If week 8 is short, `split_at` may move once to the first week $\le 12$ that meets the tuning minimum. Test runs on the following 16 weeks (up to week 24, or up to week 31 if `split_at` moved or test is short), plus 1 settle week, and needs at least **45 scored items of each outcome** across at least **10 distinct calendar weeks**. Counting marks is allowed before scoring; scoring is not. Bar is NFR-001 (log loss at least 5% below the better of `OverallRate` and `PerKeyRate(key_group="project")`, with 95% whole-week cluster interval above zero). | D16, D9, NFR-004 |
+| NFR-018 | **Stop rule:** stop early if fewer than **15 total marks** exist by week 4, or if the tuning minimum is still unmet at week 12. Otherwise stop at **week 32** if the test minimum is still unmet. On any stop for insufficient marks, H1 is recorded as "not tested (insufficient marks)" and any feature recorder is removed. If the run completes and NFR-001 fails, H1 is refuted for Naive Bayes on this second domain (no change to `ypka.learn` is allowed for NFR-004). | D16, D9, D1 |
+
+**Arithmetic check (minimums can be met before week 32):**
+- *Normal path (week 25):* `8` tuning weeks (`8 - 2 - 1 = 5` scored weeks $\ge 4$ distinct weeks; 15 rarer-class items = 3.0/week) + `16` test weeks ($\ge 10$ distinct weeks; 45 rarer-class items = 2.81/week) + `1` settle week = **week 25 $\le$ week 32**.
+- *Slowest allowed path (week 32):* `split_at` moves once to week `12` (`12 - 2 - 1 = 9` scored tuning weeks; 15 rarer-class items = 1.67/week) + `16` to `19` test weeks (weeks 13–31; 45 rarer-class items = 2.37/week across 19 weeks) + `1` settle week = **week 29 to week 32 $\le$ week 32**. Every minimum is reachable before the stop date.
+
+**What these marks cannot show:**
+- **Opening and selection bias:** marks are made only when the owner opens the digest page and clicks a verdict. Days or items the owner skips have no mark; scoring therefore reflects *reviewed* items, not all digest items.
+- **Not the same as attention:** `follow-up` means keeping an item open into the next digest, and `wrong` means a digest or checker mistake. Neither is the same as "needs attention" in the email sense; passing NFR-001 tests whether `ypka.learn` transfers unchanged to a second ypka module's own verdicts (H1), not whether it predicts human attention in general.
+- **Model drift:** screen-derived digest items are written and checked by local Ollama models; changing those models shifts item features and error rates over the 25–32 week window.
 
 ## Privacy
 

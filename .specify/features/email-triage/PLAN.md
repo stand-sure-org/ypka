@@ -1,8 +1,8 @@
 # Plan: email triage and the shared learner
 
-**Version:** 0.1
+**Version:** 0.2
 **Date:** 2026-12-29
-**Changes:** v0.1: first version, from DECISION 0.1, SPEC 0.1 and DESIGN 0.1.
+**Changes:** v0.2: E7 stopped on GitHub pull-request history at the feasibility count (D16) and switched to the digest's S4 review marks (SPEC 0.5, NFR-015 to NFR-018). v0.1: first version, from DECISION 0.1, SPEC 0.1 and DESIGN 0.1.
 
 | Step | Work | Points | Who | Needs | Done when |
 |---|---|---|---|---|---|
@@ -12,7 +12,7 @@
 | E4 | Snapshots of message state, in the background | 5 | claude.ypka | E1, Q1 | A day of snapshots; every test action in E5 appears |
 | E5 | Session with test messages in each client | 2 | claude.seesaw | E4, Q2 | A table: action by client, what the index shows, what SeeSaw shows, delay |
 | E6 | Exposure from SeeSaw, joined to messages | 5 | claude.seesaw | E1 | NFR-009 is answered per client; FR-021 and FR-022 are tested |
-| E7 | A second module on the same learner: attention to pull requests | 5 | gemini.ypka | E3 | NFR-004 is answered |
+| E7 | A second module on the same learner: stopped on GitHub PR history (D16); pre-registered on digest S4 review marks (NFR-015 to NFR-018) | 5 | gemini.ypka | E3 | Feasibility stop recorded; S4 test fixed before marks exist; NFR-004 answered once S4 marks reach the checkpoint (or stopped at week 4/12/32) |
 | E8 | Shapley values over groups, and the causal graph with its confounders | 5 | gemini.seesaw | E3 | NFR-003's result is explained; how far contributions and Shapley values differ is measured |
 | E9 | Read-only MCP server for the email module; repokeel audit | 3 | claude.ypka | E3 | A local agent can read predictions; nothing in it changes mail |
 
