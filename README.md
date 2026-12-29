@@ -35,6 +35,9 @@ and where its checks and reviews stand.
 
 An agent then starts `ypka digest serve`, an MCP server on stdin and stdout that can only read.
 
+**email** (planned): learns from the state of your mailbox which messages need you. It only reads.
+See [the decision](.specify/features/email-triage/DECISION.md).
+
 **github**: says what GitHub knows about pull requests and issues, and what needs attention there, over
 MCP (`python -m ypka.github`). It only reads. Give it a
 [fine-grained token](https://github.com/settings/personal-access-tokens) of its own as `YPKA_GITHUB_TOKEN`, with

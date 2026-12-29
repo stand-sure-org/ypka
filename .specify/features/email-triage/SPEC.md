@@ -1,0 +1,86 @@
+# Spec: email triage and the shared learner
+
+**Version:** 0.1
+**Date:** 2026-12-29
+**Changes:** v0.1: first version, from DECISION 0.1.
+
+## Reading mail
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-001 | Read Mail.app's index opened read-only. Never open it for writing, and never call a tool that changes mail. | D4 |
+| FR-002 | Read only accounts on an allowlist. With no allowlist, read nothing. | D6 |
+| FR-003 | Check the index's tables and columns at the start. If any needed one is missing, stop and say so. | D3 |
+| FR-004 | Leave out the owner's sent mail, drafts, spam and duplicates as examples. | D3 |
+
+## Labels
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-005 | Record what was seen: replied, flagged, left the inbox, trashed, still there; each with the time it was first seen. Classes are derived from this and can be derived again. | D3 |
+| FR-006 | A reply is a sent message that refers to the message. The "answered" flag alone counts as a reply with an unknown time. | D3 |
+| FR-007 | Derive one class per message at a fixed horizon: replied is `do`; else flagged is `defer`; else trashed is `drop`; else left the inbox after being read is `archive`. | D3 |
+| FR-008 | A message with none of these is unlabeled, not `defer`. One that left the inbox unread is unlabeled too: a filter may have moved it. | FR-007 |
+| FR-009 | Tag a change that hit many messages in the same snapshot as bulk, and report results with and without them. | FR-005 |
+
+## Features
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-010 | Use only what was known when the message arrived: sender, sender's domain, subject words, mailing-list marks, attachments, hour and weekday, and what came earlier in the thread. | D8 |
+| FR-011 | Changing any later fact (read, answered, flagged, deleted, forwarded, mailbox, a later message in the thread) leaves the features identical. A test proves it. | FR-010 |
+
+## Learner (`ypka.learn`)
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-012 | No import from, and no word of, any ypka module. Actions, feature groups and the baseline's key are parameters. | D8 |
+| FR-013 | `predict(entity, groups, at)` and `update(entity, groups, outcome, at, exposure=None)` are separate, each with its own time. | D8 |
+| FR-014 | A prediction has a probability per action, a margin, an amount of evidence, and a contribution per feature group. | D8, D10 |
+| FR-015 | Naive Bayes with smoothing per feature group, a fixed total prior per group, the group's mean log-likelihood (so a long subject does not shout), explicit "absent" values, and decay by clock time for all counts alike. | D8 |
+| FR-016 | Corrections weigh the same as observations. | D8 |
+
+## Evaluation
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-017 | Walk through messages in order of arrival: predict, and learn from a label only once it could have been known. A reply is known when it is sent; "no reply" only when the horizon has passed. | D9 |
+| FR-018 | Baselines: the overall rate, and the rate per sender smoothed toward the overall rate. Both decay as the learner does, and learn under FR-017. | D9 |
+| FR-019 | History answers one question: replied within 7 days, or not, for messages at least 30 days old. It has no time for flagging or archiving, so those are never mixed with labels from snapshots. | D7 |
+| FR-020 | Settings (decay, smoothing) are chosen on the first 30% of the time span only. The rest is run once. | D9 |
+
+## Exposure
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-021 | What the join with SeeSaw returns holds ids, times and counts only. A test proves its type has no place for a title or text. | D5 |
+| FR-022 | On-screen time is an estimate from the next event, and is named so. Missing exposure means "not known". | D3 |
+
+## The bar (set 2026-12-29, before any model saw real mail)
+
+Measured on the last 70% of the time span, both accounts together; each account is also reported alone.
+
+| ID | Requirement | Source |
+|---|---|---|
+| NFR-001 | **Learns more than a sender table:** log loss at least 5% below the better baseline, with a 95% interval (resampling whole weeks) above zero. | D9 |
+| NFR-002 | **Useful when it speaks:** some threshold, chosen on the first 30%, gives precision of at least 0.70 with recall of at least 0.30 on replies. | D9 |
+| NFR-003 | **Attributions add something (H2):** removing the sender groups or all other groups each worsens log loss by at least 2%. If one group does all the work, a table is enough. | D10 |
+| NFR-004 | **Reuse (H1):** the second module passes NFR-001 on its own data with no change to `ypka.learn`. | D8 |
+
+| NFR-009 | **Exposure per client:** of 20 known messages opened in the test session, at least 16 are matched to the right one and at most 1 to a wrong one. Otherwise that client has no exposure feature. | D3 |
+
+If NFR-001 fails, try one other learner behind the same interface. If that fails too, stop and report.
+Accuracy is not used: always saying "no reply" would score well.
+
+## Privacy
+
+| ID | Requirement | Source |
+|---|---|---|
+| NFR-005 | Every script and log prints counts and scores only. Error messages from the database are not repeated, since they can quote values. | D5 |
+| NFR-010 | What is published (repository, pull requests) holds scores and pass or fail, not counts of the owner's mail. | D14 |
+| NFR-006 | Nothing stored holds a sender, subject or address in the clear: a feature is a keyed HMAC, with the key in an owner-only file. Files are 0600 and deleted rows are overwritten. | D5 |
+| NFR-007 | Tests and examples use invented mail only. | D5 |
+| NFR-008 | Mail is data. Nothing in a message is followed as an instruction. | D4 |
+
+## Not in v0.1
+Suggestions to the owner, any action on mail, bodies, Proton Mail, cloud models, bandits or other policy learning.

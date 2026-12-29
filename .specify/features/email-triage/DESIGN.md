@@ -1,0 +1,95 @@
+# Design: email triage and the shared learner
+
+**Version:** 0.1
+**Date:** 2026-12-29
+**Changes:** v0.1: first version, from DECISION 0.1 and SPEC 0.1.
+
+## 1. Parts
+
+```
+Mail.app's index (read-only) -> ypka.email.index  -> ypka.email.labels ----+
+                                        |                                  v
+                                        +-> ypka.email.features -> ypka.learn -> scores
+SeeSaw exposure (later, section 5) ---------------------^
+```
+
+| Package | Does | Knows about email? |
+|---|---|---|
+| `ypka.email` | Reads the index, derives labels, builds features | Yes |
+| `ypka.learn` | Learner, baselines, event-time evaluator, attributions | No |
+
+Modules talk to each other over read-only MCP, as `github` and `digest` do (D2). The learner is
+imported, not called over MCP: it has no data or state of its own to protect, and each module keeps its own model file.
+
+## 2. The learner's interface
+
+```python
+Groups = Mapping[str, Sequence[str]]        # {"sender": ["..."], "subject": ["...", "..."]}
+
+class Learner(Protocol):
+    def predict(self, entity: str, groups: Groups, at: float) -> Prediction: ...
+    def update(self, entity: str, groups: Groups, outcome: str, at: float,
+               *, exposure: float | None = None) -> None: ...
+
+@dataclass(frozen=True, slots=True)
+class Prediction:
+    probabilities: Mapping[str, float]      # one per action
+    margin: float                           # log-odds, best against second
+    evidence: float                         # decayed count behind the best action
+    contributions: Mapping[str, float]      # per feature group, sums to margin with the prior's
+```
+
+`actions` is given when the learner is made. The evaluator takes a stream of
+`(entity, groups, arrived, outcome, known_at)` and holds each label in a queue until `known_at` (FR-017).
+
+**Repairs to the draft's math.** Its denominator summed over the wrong class index. It shared one
+vocabulary size between a yes/no header and thousands of subject words, so words drowned the sender.
+Scores grew with the number of words, so a fixed margin meant different things for different
+messages. Decay shrank the counts while smoothing stayed the same, so rare classes faded to uniform.
+Extra weight on corrections would have raised the prior of whatever the model gets wrong most.
+
+**Contributions.** For Naive Bayes they are the exact terms of the log-odds. They equal Shapley values
+only if the groups are independent, which sender and subject are not. The later attribution step computes exact
+Shapley values over groups (6 groups are 64 subsets) and reports how far the two differ.
+
+## 3. The index
+- Opened with SQLite's `mode=ro`. Not `immutable`: Mail.app writes while we read. A read-only
+  reader may still update SQLite's shared-memory file; it never changes mail.
+- In both accounts all mail sits in one mailbox, and `labels` says inbox or sent. Other providers may differ; an account
+  that does not look like this is refused, not guessed at.
+- `flags` mixes facts from arrival with later ones. Only named arrival bits are read (FR-011).
+- `list_id_hash` is never null; zero means "no list".
+- `date_last_viewed` is rarely set, so it says nothing about exposure.
+
+## 4. Labels over time (later step)
+A snapshot stores, for each message of the last 60 days, a keyed id and its state; a change becomes a transition
+with the time it was seen. Who acted (the owner, a filter, a script, a phone) is not recorded by Mail.app. SeeSaw exposure and the bulk tag
+narrow it down; the rest is reported as unknown. A background job may need its own Full Disk Access; that is tested before asking the owner to install anything.
+
+## 5. Exposure from SeeSaw (later step)
+Never through the durable `ypka` (D11). The digest's own store does not do either: it is filled only when a digest runs and emptied after the page. It comes from Schaumbett's local service, called by local
+code as `seesaw-consumer`: `recent` and `get` were tried on 2026-12-29 and answer in well under a second, with no change to SeeSaw.
+A request returns at most 50 items, so page with `until`. Page text is short, so messages are matched on title and time.
+There is no useful exposure history yet, only what comes from now on.
+Times come from the payload's `ts_ms`; the memo's is up to 5 seconds later. Mail.app and Proton's app give almost no exposure (D12), so a missing value means "not known", never "not seen".
+
+## 6. The causal graph: an assumption, not a finding
+
+```
+sender, type of message ---> importance ---> attention ---> action
+time of day, workload --------------------------^  ^          ^
+client, device -------------------------------------+----------+
+```
+
+Importance is never observed. Workload and device change both attention and action, so a link seen between them in history
+is not proof of a cause. The one link this project could test is suggestion -> action, by showing or
+withholding at random, after the bar is met and with the owner's agreement.
+
+## 7. Risks
+
+| Risk | Answer |
+|---|---|
+| Behavior changes over time, so success on history may not carry over | Results are reported per year, and live labels are counted before anything is promised |
+| Mail.app changes its index | FR-003 stops it; Gmail's API is the fallback |
+| In the second module, agents act on GitHub under the owner's own login | Its first step counts how many actions can be put down to the owner. If too few, pick another module |
+| Four agents agree too easily | Each pull request is reviewed by the other model family |
