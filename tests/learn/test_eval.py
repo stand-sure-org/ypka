@@ -19,10 +19,14 @@ from ypka.learn import (
     OverallConfig,
     Prediction,
     ScoredPrediction,
+    Settings,
     ablate_groups,
+    evaluate,
     group_ablation_delta,
     pr_auc,
     replay,
+    slice_report,
+    tune,
     tune_and_evaluate,
     week_bootstrap_improvement,
 )
@@ -508,6 +512,8 @@ def test_tune_window_excludes_right_censored_horizon_tail() -> None:
             )
         )
 
+    from ypka.learn.eval import _mask_after, _tune_score_window
+
     report = tune_and_evaluate(
         stream,
         ("quiet", "act"),
@@ -520,18 +526,22 @@ def test_tune_window_excludes_right_censored_horizon_tail() -> None:
         bootstrap_resamples=100,
     )
     assert report.tune_threshold is not None
-    # Expected scored positives in tuning are ONLY arrivals in [t0 + 2*horizon, split_at - horizon),
-    # excluding both the asymmetric cold-start burn-in and the right-censored 100%-positive tail.
-    expected_pos = sum(
-        1
-        for ex in stream
-        if ex.outcome == "act" and (t0 + 2.0 * horizon) <= ex.arrived < (split_at - horizon)
-    )
-    unbiased_tail_pos = sum(
+    masked = _mask_after(stream, split_at)
+    win_from, win_until = _tune_score_window(masked, t0, split_at)
+    assert win_from == pytest.approx(t0 + 2.0 * horizon)
+    assert win_until == pytest.approx(split_at - horizon)
+
+    tail_pos = sum(
         1 for ex in stream if ex.outcome == "act" and (split_at - horizon) <= ex.arrived < split_at
     )
-    assert unbiased_tail_pos > 0
-    assert report.tune_threshold.actual_positive == expected_pos
+    assert tail_pos > 0
+    window_res = replay(
+        NaiveBayes(("quiet", "act"), feature_groups=("key", "cue"), half_life=30.0 * DAY),
+        masked,
+        score_from=win_from,
+        score_until=win_until,
+    )
+    assert all(win_from <= s.arrived < win_until for s in window_res.scored)
 
 
 def test_select_threshold_matches_precision_recall_at_and_handles_ties() -> None:
@@ -551,3 +561,188 @@ def test_replay_tie_breaks_equal_arrivals_by_entity() -> None:
     r1 = replay(NaiveBayes(("no", "yes"), feature_groups=("k",)), [a, b, c])
     r2 = replay(NaiveBayes(("no", "yes"), feature_groups=("k",)), [b, a, c])
     assert r1 == r2
+
+
+def test_split_tune_and_evaluate_matches_combined_and_json_roundtrip_has_no_counts() -> None:
+    import json
+
+    stream = make_multi_cue_binary_stream(weeks=24, per_week=40, seed=42)
+    groups = ("key", "topic", "flag", "slot")
+    t_min = min(ex.arrived for ex in stream)
+    t_max = max(ex.arrived for ex in stream)
+    split_at = t_min + 0.30 * (t_max - t_min)
+    pre_split = [ex for ex in stream if ex.arrived < split_at]
+
+    settings = tune(
+        pre_split,
+        ("quiet", "act"),
+        key_group="key",
+        split_at=split_at,
+        feature_groups=groups,
+        positive_action="act",
+    )
+    assert settings.positive_action == "act"
+    assert settings.feature_groups == groups
+    assert settings.tune_threshold is not None
+    assert settings.overall_tune_threshold is not None
+    assert settings.key_tune_threshold is not None
+
+    raw_json = settings.to_json()
+    doc = json.loads(raw_json)
+    for forbidden_count_key in (
+        "predicted_positive",
+        "actual_positive",
+        "true_positive",
+        "total_examples",
+        "count",
+    ):
+        assert forbidden_count_key not in raw_json, f"count field leaked: {forbidden_count_key}"
+    assert doc["positive_action"] == "act"
+    assert doc["feature_groups"] == list(groups)
+    assert isinstance(doc["tune_threshold"]["met_bar"], bool)
+
+    reloaded = Settings.from_json(raw_json)
+    assert reloaded == settings
+
+    from_split = evaluate(stream, reloaded, bootstrap_resamples=300, seed=42)
+    combined = tune_and_evaluate(
+        stream,
+        ("quiet", "act"),
+        key_group="key",
+        feature_groups=groups,
+        positive_action="act",
+        bootstrap_resamples=300,
+        seed=42,
+    )
+    assert from_split == combined
+
+
+def test_tune_refuses_post_split_arrivals_and_ignores_post_split_known_at() -> None:
+    stream = make_multi_cue_binary_stream(weeks=12, per_week=25, seed=31)
+    t_min = min(ex.arrived for ex in stream)
+    t_max = max(ex.arrived for ex in stream)
+    split_at = t_min + 0.30 * (t_max - t_min)
+
+    with pytest.raises(ValueError, match="strictly before split_at"):
+        tune(stream, ("quiet", "act"), key_group="key", split_at=split_at)
+
+    boundary = Example(
+        "at_split", {"key": ["k0"]}, arrived=split_at, outcome="act", known_at=split_at
+    )
+    with pytest.raises(ValueError, match="strictly before split_at"):
+        tune([boundary], ("quiet", "act"), key_group="key", split_at=split_at)
+
+    pre_split = [ex for ex in stream if ex.arrived < split_at]
+    mutated_pre = [
+        Example(
+            entity=ex.entity,
+            groups=ex.groups,
+            arrived=ex.arrived,
+            outcome=(
+                ("quiet" if ex.outcome == "act" else "act")
+                if (ex.outcome is not None and ex.known_at is not None and ex.known_at > split_at)
+                else ex.outcome
+            ),
+            known_at=ex.known_at,
+            exposure=ex.exposure,
+        )
+        for ex in pre_split
+    ]
+    small_grid = (LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),)
+    small_ov = (OverallConfig(half_life=30.0 * DAY),)
+    small_key = (KeyConfig(half_life=30.0 * DAY, key_prior=2.0),)
+    s1 = tune(
+        pre_split,
+        ("quiet", "act"),
+        key_group="key",
+        split_at=split_at,
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+        positive_action="act",
+    )
+    s2 = tune(
+        mutated_pre,
+        ("quiet", "act"),
+        key_group="key",
+        split_at=split_at,
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+        positive_action="act",
+    )
+    assert s1 == s2
+
+
+def test_evaluate_refuses_mismatched_feature_groups() -> None:
+    stream = make_multi_cue_binary_stream(weeks=12, per_week=25, seed=31)
+    t_min = min(ex.arrived for ex in stream)
+    t_max = max(ex.arrived for ex in stream)
+    split_at = t_min + 0.30 * (t_max - t_min)
+    pre_split = [ex for ex in stream if ex.arrived < split_at]
+
+    small_grid = (LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),)
+    small_ov = (OverallConfig(half_life=30.0 * DAY),)
+    small_key = (KeyConfig(half_life=30.0 * DAY, key_prior=2.0),)
+
+    full_settings = tune(
+        pre_split,
+        ("quiet", "act"),
+        key_group="key",
+        split_at=split_at,
+        feature_groups=("key", "topic", "flag", "slot"),
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+    )
+    ablated = ablate_groups(stream, drop=("key",))
+    with pytest.raises(ValueError, match="feature groups"):
+        evaluate(ablated, full_settings, bootstrap_resamples=50)
+
+    ablated_pre = [ex for ex in ablated if ex.arrived < split_at]
+    ablated_settings = tune(
+        ablated_pre,
+        ("quiet", "act"),
+        key_group="key",
+        split_at=split_at,
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+    )
+    assert ablated_settings.feature_groups == ("flag", "slot", "topic")
+    with pytest.raises(ValueError, match="feature groups"):
+        evaluate(stream, ablated_settings, bootstrap_resamples=50)
+
+
+def test_slice_report_groups_by_entity_function() -> None:
+    stream = make_multi_cue_binary_stream(weeks=24, per_week=40, seed=42)
+    report = tune_and_evaluate(
+        stream,
+        ("quiet", "act"),
+        key_group="key",
+        feature_groups=("key", "topic", "flag", "slot"),
+        positive_action="act",
+        bootstrap_resamples=200,
+        seed=42,
+    )
+
+    def partition(entity: str) -> str | None:
+        num = int(entity[1:])
+        if num % 10 == 0:
+            return None
+        return "even" if num % 2 == 0 else "odd"
+
+    slices = slice_report(report, partition, bootstrap_resamples=200, seed=42)
+    assert list(slices) == ["even", "odd"]
+    skipped = sum(1 for s in report.model.scored if int(s.entity[1:]) % 10 == 0)
+    assert slices["even"].count + slices["odd"].count + skipped == len(report.model.scored)
+
+    for sl in slices.values():
+        assert sl.model_log_loss < sl.baseline_log_loss
+        assert sl.improvement.estimate > 0.05
+        assert sl.improvement.low > 0.0
+        assert sl.model_pr_auc is not None
+        assert sl.baseline_pr_auc is not None
+        assert sl.model_pr_auc > sl.baseline_pr_auc
+        assert sl.model_threshold is not None
+        assert sl.baseline_threshold is not None

@@ -16,16 +16,26 @@ Key invariants:
 from __future__ import annotations
 
 import heapq
+import json
 import math
 import random
 from collections import Counter, defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from ypka.learn.baselines import OverallRate, PerKeyRate
 from ypka.learn.nb import NaiveBayes
-from ypka.learn.types import DAY, WEEK, Example, Learner, Prediction
+from ypka.learn.types import (
+    DAY,
+    WEEK,
+    Example,
+    Learner,
+    Prediction,
+    validate_actions,
+    validate_half_life,
+    validate_positive,
+)
 
 _EPS = 1e-15
 
@@ -75,17 +85,80 @@ class ThresholdMetrics:
 
 
 @dataclass(frozen=True, slots=True)
+class TunedThreshold:
+    """Count-free threshold summary recorded during tuning (safe to serialize)."""
+
+    action: str
+    threshold: float
+    precision: float
+    recall: float
+    coverage: float
+    met_bar: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "threshold": self.threshold,
+            "precision": self.precision,
+            "recall": self.recall,
+            "coverage": self.coverage,
+            "met_bar": self.met_bar,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TunedThreshold:
+        return cls(
+            action=str(data["action"]),
+            threshold=_finite_float(data["threshold"], "threshold"),
+            precision=_finite_float(data["precision"], "precision"),
+            recall=_finite_float(data["recall"], "recall"),
+            coverage=_finite_float(data["coverage"], "coverage"),
+            met_bar=bool(data["met_bar"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class LearnerConfig:
     half_life: float | None
     group_prior: float
     class_prior: float = 1.0
     temperature: float = 1.0
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "half_life": self.half_life,
+            "group_prior": self.group_prior,
+            "class_prior": self.class_prior,
+            "temperature": self.temperature,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LearnerConfig:
+        return cls(
+            half_life=validate_half_life(data["half_life"]),
+            group_prior=validate_positive(float(data["group_prior"]), "group_prior"),
+            class_prior=validate_positive(float(data["class_prior"]), "class_prior"),
+            temperature=validate_positive(float(data["temperature"]), "temperature"),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class OverallConfig:
     half_life: float | None
     class_prior: float = 1.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "half_life": self.half_life,
+            "class_prior": self.class_prior,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> OverallConfig:
+        return cls(
+            half_life=validate_half_life(data["half_life"]),
+            class_prior=validate_positive(float(data["class_prior"]), "class_prior"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +167,136 @@ class KeyConfig:
     key_prior: float
     class_prior: float = 1.0
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "half_life": self.half_life,
+            "key_prior": self.key_prior,
+            "class_prior": self.class_prior,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> KeyConfig:
+        return cls(
+            half_life=validate_half_life(data["half_life"]),
+            key_prior=validate_positive(float(data["key_prior"]), "key_prior"),
+            class_prior=validate_positive(float(data["class_prior"]), "class_prior"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """Frozen, JSON-serializable tuning artifact (no example counts)."""
+
+    split_at: float
+    actions: tuple[str, ...]
+    key_group: str
+    feature_groups: tuple[str, ...]
+    learner: LearnerConfig
+    overall: OverallConfig
+    key: KeyConfig
+    positive_action: str | None = None
+    min_precision: float = 0.70
+    min_recall: float = 0.30
+    min_log_loss_reduction: float = 0.05
+    tune_threshold: TunedThreshold | None = None
+    overall_tune_threshold: TunedThreshold | None = None
+    key_tune_threshold: TunedThreshold | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "split_at": self.split_at,
+            "actions": list(self.actions),
+            "key_group": self.key_group,
+            "feature_groups": list(self.feature_groups),
+            "learner": self.learner.to_dict(),
+            "overall": self.overall.to_dict(),
+            "key": self.key.to_dict(),
+            "positive_action": self.positive_action,
+            "min_precision": self.min_precision,
+            "min_recall": self.min_recall,
+            "min_log_loss_reduction": self.min_log_loss_reduction,
+            "tune_threshold": (
+                self.tune_threshold.to_dict() if self.tune_threshold is not None else None
+            ),
+            "overall_tune_threshold": (
+                self.overall_tune_threshold.to_dict()
+                if self.overall_tune_threshold is not None
+                else None
+            ),
+            "key_tune_threshold": (
+                self.key_tune_threshold.to_dict() if self.key_tune_threshold is not None else None
+            ),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Settings:
+        actions = validate_actions(data["actions"])
+        raw_groups = data["feature_groups"]
+        if not isinstance(raw_groups, list | tuple) or not all(
+            isinstance(g, str) and g for g in raw_groups
+        ):
+            raise ValueError("feature_groups must be a sequence of non-empty strings")
+        positive_action = data.get("positive_action")
+        if positive_action is not None and positive_action not in actions:
+            raise ValueError(f"positive_action {positive_action!r} not in actions")
+        return cls(
+            split_at=_finite_float(data["split_at"], "split_at"),
+            actions=actions,
+            key_group=str(data["key_group"]),
+            feature_groups=tuple(dict.fromkeys(raw_groups)),
+            learner=LearnerConfig.from_dict(data["learner"]),
+            overall=OverallConfig.from_dict(data["overall"]),
+            key=KeyConfig.from_dict(data["key"]),
+            positive_action=positive_action,
+            min_precision=_finite_float(data["min_precision"], "min_precision"),
+            min_recall=_finite_float(data["min_recall"], "min_recall"),
+            min_log_loss_reduction=_finite_float(
+                data["min_log_loss_reduction"], "min_log_loss_reduction"
+            ),
+            tune_threshold=(
+                TunedThreshold.from_dict(data["tune_threshold"])
+                if data.get("tune_threshold") is not None
+                else None
+            ),
+            overall_tune_threshold=(
+                TunedThreshold.from_dict(data["overall_tune_threshold"])
+                if data.get("overall_tune_threshold") is not None
+                else None
+            ),
+            key_tune_threshold=(
+                TunedThreshold.from_dict(data["key_tune_threshold"])
+                if data.get("key_tune_threshold") is not None
+                else None
+            ),
+        )
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), sort_keys=True, indent=2)
+
+    @classmethod
+    def from_json(cls, text: str) -> Settings:
+        doc = json.loads(text)
+        if not isinstance(doc, Mapping):
+            raise ValueError("settings JSON must decode to an object")
+        return cls.from_dict(doc)
+
+
+@dataclass(frozen=True, slots=True)
+class SliceReport:
+    """Evaluation summary for one caller-defined slice of scored predictions."""
+
+    slice_key: str
+    count: int
+    model_log_loss: float
+    baseline_log_loss: float
+    model_brier: float
+    baseline_brier: float
+    improvement: BootstrapInterval
+    model_pr_auc: float | None = None
+    baseline_pr_auc: float | None = None
+    model_threshold: ThresholdMetrics | None = None
+    baseline_threshold: ThresholdMetrics | None = None
+
 
 @dataclass(frozen=True, slots=True)
 class BarReport:
@@ -101,15 +304,15 @@ class BarReport:
     chosen_config: LearnerConfig
     chosen_overall_config: OverallConfig
     chosen_key_config: KeyConfig
-    tune_threshold: ThresholdMetrics | None
+    tune_threshold: TunedThreshold | None
     model: ReplayResult
     overall_baseline: ReplayResult
     key_baseline: ReplayResult
     better_baseline: Literal["overall", "key"]
     vs_better_baseline: BootstrapInterval
     test_threshold: ThresholdMetrics | None
-    overall_tune_threshold: ThresholdMetrics | None
-    key_tune_threshold: ThresholdMetrics | None
+    overall_tune_threshold: TunedThreshold | None
+    key_tune_threshold: TunedThreshold | None
     better_baseline_test_threshold: ThresholdMetrics | None
     model_pr_auc: float | None
     overall_pr_auc: float | None
@@ -452,36 +655,36 @@ def group_ablation_delta(full: ReplayResult, ablated: ReplayResult) -> float:
     return (ablated.mean_log_loss - full.mean_log_loss) / full.mean_log_loss
 
 
-def tune_and_evaluate(
+def tune(
     examples: Sequence[Example],
     actions: Sequence[str],
     *,
     key_group: str,
+    split_at: float,
     feature_groups: Sequence[str] | None = None,
     grid: Sequence[LearnerConfig] = DEFAULT_GRID,
     overall_grid: Sequence[OverallConfig] = DEFAULT_OVERALL_GRID,
     key_grid: Sequence[KeyConfig] = DEFAULT_KEY_GRID,
-    tune_fraction: float = 0.30,
     positive_action: str | None = None,
     min_precision: float = 0.70,
     min_recall: float = 0.30,
     min_log_loss_reduction: float = 0.05,
-    bootstrap_resamples: int = 2000,
-    seed: int = 0,
-) -> BarReport:
-    """Tune learner and each baseline independently on the first ``tune_fraction``, then test once.
+) -> Settings:
+    """Tune learner and each baseline strictly on pre-split arrivals, returning frozen Settings.
 
-    Any example whose ``known_at`` falls after ``split_at`` has its outcome masked during tuning
-    so zero post-split label information influences hyperparameters or thresholds. Scoring in the
-    tuning split excludes both the initial warmup horizon and the trailing ``max_delay`` window
-    before ``split_at`` so right-censored late arrivals do not bias tuning toward fast outcomes.
+    Refuses any example with ``arrived >= split_at`` and masks labels whose ``known_at`` falls
+    after ``split_at``. Scoring inside the tuning span excludes both initial burn-in and the
+    trailing ``max_delay`` window before ``split_at``.
     """
     if not examples:
         raise ValueError("examples must not be empty")
-    if positive_action is not None and positive_action not in actions:
-        raise ValueError(f"positive_action {positive_action!r} not in actions {tuple(actions)}")
-    if not (0.0 < tune_fraction < 1.0):
-        raise ValueError("tune_fraction must lie strictly between 0 and 1")
+    frozen_actions = validate_actions(actions)
+    if not isinstance(key_group, str) or not key_group:
+        raise ValueError("key_group must be a non-empty string")
+    if not math.isfinite(split_at):
+        raise ValueError("split_at must be a finite timestamp")
+    if positive_action is not None and positive_action not in frozen_actions:
+        raise ValueError(f"positive_action {positive_action!r} not in actions {frozen_actions}")
     if not grid:
         raise ValueError("grid must not be empty")
     if not overall_grid:
@@ -489,16 +692,23 @@ def tune_and_evaluate(
     if not key_grid:
         raise ValueError("key_grid must not be empty")
 
-    arrivals = [ex.arrived for ex in examples]
-    t_min, t_max = min(arrivals), max(arrivals)
-    split_at = t_min + tune_fraction * (t_max - t_min)
+    for ex in examples:
+        if ex.arrived >= split_at:
+            raise ValueError("tune examples must arrive strictly before split_at")
 
+    if feature_groups is not None:
+        resolved_groups = tuple(dict.fromkeys(feature_groups))
+        if not resolved_groups or any(not isinstance(g, str) or not g for g in resolved_groups):
+            raise ValueError("feature_groups entries must be non-empty strings")
+    else:
+        resolved_groups = tuple(sorted({g for ex in examples for g in ex.groups}))
+        if not resolved_groups:
+            raise ValueError("examples must provide at least one feature group")
+
+    t_min = min(ex.arrived for ex in examples)
     tune_examples = _mask_after(examples, split_at)
     tune_score_from, tune_score_until = _tune_score_window(tune_examples, t_min, split_at)
 
-    # Temperature scales only predict-time group evidence, so replay unclamped parts once per
-    # (half_life, group_prior, class_prior) and evaluate each temperature without probability
-    # clamping or repeated event-time replays.
     base_tune_cache: dict[tuple[float | None, float, float], _CachedReplay] = {}
     best_cfg = grid[0]
     best_tune_result: ReplayResult | None = None
@@ -507,8 +717,8 @@ def tune_and_evaluate(
         cached = base_tune_cache.get(cache_key)
         if cached is None:
             candidate = NaiveBayes(
-                actions,
-                feature_groups=feature_groups,
+                frozen_actions,
+                feature_groups=resolved_groups,
                 half_life=cfg.half_life,
                 class_prior=cfg.class_prior,
                 group_prior=cfg.group_prior,
@@ -535,7 +745,7 @@ def tune_and_evaluate(
     best_overall_tune: ReplayResult | None = None
     for ocfg in overall_grid:
         res = replay(
-            OverallRate(actions, half_life=ocfg.half_life, class_prior=ocfg.class_prior),
+            OverallRate(frozen_actions, half_life=ocfg.half_life, class_prior=ocfg.class_prior),
             tune_examples,
             score_from=tune_score_from,
             score_until=tune_score_until,
@@ -551,7 +761,7 @@ def tune_and_evaluate(
     for kcfg in key_grid:
         res = replay(
             PerKeyRate(
-                actions,
+                frozen_actions,
                 key_group=key_group,
                 half_life=kcfg.half_life,
                 class_prior=kcfg.class_prior,
@@ -568,37 +778,110 @@ def tune_and_evaluate(
     if best_overall_tune is None or best_key_tune is None:
         raise RuntimeError("baseline tuning produced no result")
 
+    if positive_action is not None:
+        tune_thr = _to_tuned_threshold(
+            select_threshold(
+                best_tune_result.scored,
+                positive_action,
+                min_precision=min_precision,
+                min_recall=min_recall,
+            ),
+            min_precision=min_precision,
+            min_recall=min_recall,
+        )
+        overall_thr = _to_tuned_threshold(
+            select_threshold(
+                best_overall_tune.scored,
+                positive_action,
+                min_precision=min_precision,
+                min_recall=min_recall,
+            ),
+            min_precision=min_precision,
+            min_recall=min_recall,
+        )
+        key_thr = _to_tuned_threshold(
+            select_threshold(
+                best_key_tune.scored,
+                positive_action,
+                min_precision=min_precision,
+                min_recall=min_recall,
+            ),
+            min_precision=min_precision,
+            min_recall=min_recall,
+        )
+    else:
+        tune_thr = None
+        overall_thr = None
+        key_thr = None
+
+    return Settings(
+        split_at=split_at,
+        actions=frozen_actions,
+        key_group=key_group,
+        feature_groups=resolved_groups,
+        learner=best_cfg,
+        overall=best_overall_cfg,
+        key=best_key_cfg,
+        positive_action=positive_action,
+        min_precision=min_precision,
+        min_recall=min_recall,
+        min_log_loss_reduction=min_log_loss_reduction,
+        tune_threshold=tune_thr,
+        overall_tune_threshold=overall_thr,
+        key_tune_threshold=key_thr,
+    )
+
+
+def evaluate(
+    examples: Sequence[Example],
+    settings: Settings,
+    *,
+    bootstrap_resamples: int = 2000,
+    seed: int = 0,
+) -> BarReport:
+    """Evaluate frozen ``settings`` once on ``examples`` (never tunes or chooses settings).
+
+    Refuses ``examples`` whose feature-group set does not match ``settings.feature_groups``.
+    """
+    if not examples:
+        raise ValueError("examples must not be empty")
+
+    seen_groups = frozenset(g for ex in examples for g in ex.groups)
+    expected_groups = frozenset(settings.feature_groups)
+    if seen_groups != expected_groups:
+        raise ValueError("example feature groups do not match settings.feature_groups")
+
     model_result = replay(
         NaiveBayes(
-            actions,
-            feature_groups=feature_groups,
-            half_life=best_cfg.half_life,
-            class_prior=best_cfg.class_prior,
-            group_prior=best_cfg.group_prior,
-            temperature=best_cfg.temperature,
+            settings.actions,
+            feature_groups=settings.feature_groups,
+            half_life=settings.learner.half_life,
+            class_prior=settings.learner.class_prior,
+            group_prior=settings.learner.group_prior,
+            temperature=settings.learner.temperature,
         ),
         examples,
-        score_from=split_at,
+        score_from=settings.split_at,
     )
     overall_result = replay(
         OverallRate(
-            actions,
-            half_life=best_overall_cfg.half_life,
-            class_prior=best_overall_cfg.class_prior,
+            settings.actions,
+            half_life=settings.overall.half_life,
+            class_prior=settings.overall.class_prior,
         ),
         examples,
-        score_from=split_at,
+        score_from=settings.split_at,
     )
     key_result = replay(
         PerKeyRate(
-            actions,
-            key_group=key_group,
-            half_life=best_key_cfg.half_life,
-            class_prior=best_key_cfg.class_prior,
-            key_prior=best_key_cfg.key_prior,
+            settings.actions,
+            key_group=settings.key_group,
+            half_life=settings.key.half_life,
+            class_prior=settings.key.class_prior,
+            key_prior=settings.key.key_prior,
         ),
         examples,
-        score_from=split_at,
+        score_from=settings.split_at,
     )
 
     if _better_loss(key_result.mean_log_loss, overall_result.mean_log_loss):
@@ -616,49 +899,38 @@ def tune_and_evaluate(
     )
     passes_ll = (
         math.isfinite(interval.estimate)
-        and interval.estimate >= min_log_loss_reduction
+        and interval.estimate >= settings.min_log_loss_reduction
         and math.isfinite(interval.low)
         and interval.low > 0.0
     )
 
-    if positive_action is not None:
-        tune_threshold = select_threshold(
-            best_tune_result.scored,
-            positive_action,
-            min_precision=min_precision,
-            min_recall=min_recall,
-        )
+    pos = settings.positive_action
+    if pos is not None:
+        if (
+            settings.tune_threshold is None
+            or settings.overall_tune_threshold is None
+            or settings.key_tune_threshold is None
+        ):
+            raise ValueError("settings with positive_action must include tuned thresholds")
         test_threshold = precision_recall_at(
-            model_result.scored, positive_action, tune_threshold.threshold
+            model_result.scored, pos, settings.tune_threshold.threshold
         )
-        overall_tune_thr = select_threshold(
-            best_overall_tune.scored,
-            positive_action,
-            min_precision=min_precision,
-            min_recall=min_recall,
+        better_base_thr = (
+            settings.key_tune_threshold if better_name == "key" else settings.overall_tune_threshold
         )
-        key_tune_thr = select_threshold(
-            best_key_tune.scored,
-            positive_action,
-            min_precision=min_precision,
-            min_recall=min_recall,
-        )
-        better_base_thr = key_tune_thr if better_name == "key" else overall_tune_thr
         better_base_test_thr = precision_recall_at(
-            better_test_result.scored, positive_action, better_base_thr.threshold
+            better_test_result.scored, pos, better_base_thr.threshold
         )
-        model_auc = pr_auc(model_result.scored, positive_action)
-        overall_auc = pr_auc(overall_result.scored, positive_action)
-        key_auc = pr_auc(key_result.scored, positive_action)
+        model_auc = pr_auc(model_result.scored, pos)
+        overall_auc = pr_auc(overall_result.scored, pos)
+        key_auc = pr_auc(key_result.scored, pos)
         better_auc = key_auc if better_name == "key" else overall_auc
         passes_thr: bool | None = (
-            test_threshold.precision >= min_precision and test_threshold.recall >= min_recall
+            test_threshold.precision >= settings.min_precision
+            and test_threshold.recall >= settings.min_recall
         )
     else:
-        tune_threshold = None
         test_threshold = None
-        overall_tune_thr = None
-        key_tune_thr = None
         better_base_test_thr = None
         model_auc = None
         overall_auc = None
@@ -667,19 +939,19 @@ def tune_and_evaluate(
         passes_thr = None
 
     return BarReport(
-        split_at=split_at,
-        chosen_config=best_cfg,
-        chosen_overall_config=best_overall_cfg,
-        chosen_key_config=best_key_cfg,
-        tune_threshold=tune_threshold,
+        split_at=settings.split_at,
+        chosen_config=settings.learner,
+        chosen_overall_config=settings.overall,
+        chosen_key_config=settings.key,
+        tune_threshold=settings.tune_threshold,
         model=model_result,
         overall_baseline=overall_result,
         key_baseline=key_result,
         better_baseline=better_name,
         vs_better_baseline=interval,
         test_threshold=test_threshold,
-        overall_tune_threshold=overall_tune_thr,
-        key_tune_threshold=key_tune_thr,
+        overall_tune_threshold=settings.overall_tune_threshold,
+        key_tune_threshold=settings.key_tune_threshold,
         better_baseline_test_threshold=better_base_test_thr,
         model_pr_auc=model_auc,
         overall_pr_auc=overall_auc,
@@ -687,6 +959,153 @@ def tune_and_evaluate(
         better_baseline_pr_auc=better_auc,
         passes_log_loss_bar=passes_ll,
         passes_threshold_bar=passes_thr,
+    )
+
+
+def tune_and_evaluate(
+    examples: Sequence[Example],
+    actions: Sequence[str],
+    *,
+    key_group: str,
+    feature_groups: Sequence[str] | None = None,
+    grid: Sequence[LearnerConfig] = DEFAULT_GRID,
+    overall_grid: Sequence[OverallConfig] = DEFAULT_OVERALL_GRID,
+    key_grid: Sequence[KeyConfig] = DEFAULT_KEY_GRID,
+    tune_fraction: float = 0.30,
+    positive_action: str | None = None,
+    min_precision: float = 0.70,
+    min_recall: float = 0.30,
+    min_log_loss_reduction: float = 0.05,
+    bootstrap_resamples: int = 2000,
+    seed: int = 0,
+) -> BarReport:
+    """Tune on the first ``tune_fraction`` of the time span via ``tune``, then call ``evaluate``."""
+    if not examples:
+        raise ValueError("examples must not be empty")
+    if not (0.0 < tune_fraction < 1.0):
+        raise ValueError("tune_fraction must lie strictly between 0 and 1")
+
+    arrivals = [ex.arrived for ex in examples]
+    t_min, t_max = min(arrivals), max(arrivals)
+    split_at = t_min + tune_fraction * (t_max - t_min)
+    pre_split = [ex for ex in examples if ex.arrived < split_at]
+    if not pre_split:
+        raise ValueError("no examples arrive before split_at")
+
+    settings = tune(
+        pre_split,
+        actions,
+        key_group=key_group,
+        split_at=split_at,
+        feature_groups=feature_groups,
+        grid=grid,
+        overall_grid=overall_grid,
+        key_grid=key_grid,
+        positive_action=positive_action,
+        min_precision=min_precision,
+        min_recall=min_recall,
+        min_log_loss_reduction=min_log_loss_reduction,
+    )
+    return evaluate(
+        examples,
+        settings,
+        bootstrap_resamples=bootstrap_resamples,
+        seed=seed,
+    )
+
+
+def slice_scores(
+    model_scored: Sequence[ScoredPrediction],
+    baseline_scored: Sequence[ScoredPrediction],
+    key: Callable[[str], str | None],
+    *,
+    positive_action: str | None = None,
+    model_threshold: float | None = None,
+    baseline_threshold: float | None = None,
+    bootstrap_resamples: int = 2000,
+    seed: int = 0,
+) -> dict[str, SliceReport]:
+    """Group aligned scored predictions by ``key(entity)`` and compute per-slice improvement."""
+    if len(model_scored) != len(baseline_scored):
+        raise ValueError("model and baseline scored sequences must have the same length")
+
+    buckets: dict[str, tuple[list[ScoredPrediction], list[ScoredPrediction]]] = defaultdict(
+        lambda: ([], [])
+    )
+    for m, b in zip(model_scored, baseline_scored, strict=True):
+        if (m.entity, m.arrived, m.outcome) != (b.entity, b.arrived, b.outcome):
+            raise ValueError("model and baseline scored predictions are not aligned")
+        bucket = key(m.entity)
+        if bucket is None:
+            continue
+        m_list, b_list = buckets[bucket]
+        m_list.append(m)
+        b_list.append(b)
+
+    out: dict[str, SliceReport] = {}
+    for name in sorted(buckets):
+        m_slice, b_slice = buckets[name]
+        n = len(m_slice)
+        interval = week_bootstrap_improvement(
+            m_slice, b_slice, resamples=bootstrap_resamples, seed=seed
+        )
+        m_auc = pr_auc(m_slice, positive_action) if positive_action is not None else None
+        b_auc = pr_auc(b_slice, positive_action) if positive_action is not None else None
+        m_thr = (
+            precision_recall_at(m_slice, positive_action, model_threshold)
+            if positive_action is not None and model_threshold is not None
+            else None
+        )
+        b_thr = (
+            precision_recall_at(b_slice, positive_action, baseline_threshold)
+            if positive_action is not None and baseline_threshold is not None
+            else None
+        )
+        out[name] = SliceReport(
+            slice_key=name,
+            count=n,
+            model_log_loss=sum(s.log_loss for s in m_slice) / n,
+            baseline_log_loss=sum(s.log_loss for s in b_slice) / n,
+            model_brier=sum(s.brier for s in m_slice) / n,
+            baseline_brier=sum(s.brier for s in b_slice) / n,
+            improvement=interval,
+            model_pr_auc=m_auc,
+            baseline_pr_auc=b_auc,
+            model_threshold=m_thr,
+            baseline_threshold=b_thr,
+        )
+    return out
+
+
+def slice_report(
+    report: BarReport,
+    key: Callable[[str], str | None],
+    *,
+    bootstrap_resamples: int = 2000,
+    seed: int = 0,
+) -> dict[str, SliceReport]:
+    """Slice ``report`` against its better baseline using ``key(entity)``."""
+    base_scored = (
+        report.key_baseline.scored
+        if report.better_baseline == "key"
+        else report.overall_baseline.scored
+    )
+    pos = report.test_threshold.action if report.test_threshold is not None else None
+    m_thr = report.test_threshold.threshold if report.test_threshold is not None else None
+    b_thr = (
+        report.better_baseline_test_threshold.threshold
+        if report.better_baseline_test_threshold is not None
+        else None
+    )
+    return slice_scores(
+        report.model.scored,
+        base_scored,
+        key,
+        positive_action=pos,
+        model_threshold=m_thr,
+        baseline_threshold=b_thr,
+        bootstrap_resamples=bootstrap_resamples,
+        seed=seed,
     )
 
 
@@ -878,6 +1297,29 @@ def _better_loss(candidate: float, current: float) -> bool:
 def _f1(m: ThresholdMetrics) -> float:
     denom = m.precision + m.recall
     return (2.0 * m.precision * m.recall / denom) if denom > 0.0 else 0.0
+
+
+def _to_tuned_threshold(
+    metrics: ThresholdMetrics,
+    *,
+    min_precision: float,
+    min_recall: float,
+) -> TunedThreshold:
+    return TunedThreshold(
+        action=metrics.action,
+        threshold=metrics.threshold,
+        precision=metrics.precision,
+        recall=metrics.recall,
+        coverage=metrics.coverage,
+        met_bar=metrics.precision >= min_precision and metrics.recall >= min_recall,
+    )
+
+
+def _finite_float(value: Any, name: str) -> float:
+    out = float(value)
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be finite")
+    return out
 
 
 def _quantile(sorted_values: Sequence[float], q: float) -> float:
