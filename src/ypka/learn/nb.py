@@ -7,6 +7,11 @@ decayed class prior ``pi_c``. For a token ``v`` in group ``g`` with decayed per-
     p_hat(c | v, g) = (m_c + alpha_g * pi_c) / (m_tot + alpha_g)
     ell_{g, v}(c)   = log(p_hat(c | v, g)) - log(pi_c)
 
+The optional ``temperature`` scales only the summed group evidence, leaving ``log(pi_c)``
+unscaled so rare-class base rates are preserved when cooling correlated groups:
+
+    score(c) = log(pi_c) + (sum_g mean_{v in g} ell_{g, v}(c)) / temperature
+
 Properties:
 - Unseen tokens (``m_tot == 0``) contribute exactly 0.0 to every class, avoiding minority-class
   inflation under class imbalance.
@@ -16,6 +21,8 @@ Properties:
 - Empty or missing groups receive the explicit ``ABSENT`` sentinel.
 - All counts decay identically by elapsed wall-clock time via lazy per-entry timestamps.
 - Every ``update`` weighs 1.0 (corrections carry the same weight as observations).
+- Note: when positive outcomes become known sooner than negative horizon outcomes, every
+  decayed rate runs slightly high at any moment; this affects learner and baselines alike.
 """
 
 from __future__ import annotations
@@ -106,19 +113,27 @@ class NaiveBayes:
         return dict(zip(self._actions, pi, strict=True))
 
     def prior_margin(self, at: float, best: str, second: str) -> float:
-        """Temperature-scaled log-odds prior term at ``at``."""
+        """Unscaled log-odds prior term ``log(pi[best]) - log(pi[second])`` at ``at``."""
         validate_time(at, self._class_at, "predict")
         _, pi = self._decayed_prior(at)
-        raw = math.log(pi[self._index[best]]) - math.log(pi[self._index[second]])
-        return raw / self._temperature
+        return math.log(pi[self._index[best]]) - math.log(pi[self._index[second]])
 
     def predict(self, entity: str, groups: Groups, at: float) -> Prediction:
         del entity  # identity is not a feature unless passed in groups
+        n_c, log_pi, raw_evidence, group_ll = self._score_parts(groups, at)
+        return self._prediction_from_parts(n_c, log_pi, raw_evidence, group_ll, self._temperature)
+
+    def _score_parts(
+        self,
+        groups: Groups,
+        at: float,
+    ) -> tuple[list[float], list[float], list[float], dict[str, list[float]]]:
+        """Unclamped prior log-probs and raw summed group evidence at ``at`` (read-only)."""
         validate_time(at, self._class_at, "predict")
         n_c, pi = self._decayed_prior(at)
         log_pi = [math.log(p) for p in pi]
-        scores = list(log_pi)
         n_actions = len(self._actions)
+        raw_evidence = [0.0] * n_actions
 
         group_ll: dict[str, list[float]] = {}
         for g, tokens in self._resolve_groups(groups):
@@ -144,13 +159,23 @@ class NaiveBayes:
             mean_ll = [v * inv_len for v in acc]
             group_ll[g] = mean_ll
             for i in range(n_actions):
-                scores[i] += mean_ll[i]
+                raw_evidence[i] += mean_ll[i]
 
-        inv_temp = 1.0 / self._temperature
-        scaled_scores = [s * inv_temp for s in scores]
-        probs = normalize_log_scores(scaled_scores)
-        i1, i2 = top_two_indices(scaled_scores)
-        margin = scaled_scores[i1] - scaled_scores[i2]
+        return n_c, log_pi, raw_evidence, group_ll
+
+    def _prediction_from_parts(
+        self,
+        n_c: Sequence[float],
+        log_pi: Sequence[float],
+        raw_evidence: Sequence[float],
+        group_ll: Mapping[str, Sequence[float]],
+        temperature: float,
+    ) -> Prediction:
+        inv_temp = 1.0 / temperature
+        scores = [lp + ev * inv_temp for lp, ev in zip(log_pi, raw_evidence, strict=True)]
+        probs = normalize_log_scores(scores)
+        i1, i2 = top_two_indices(scores)
+        margin = scores[i1] - scores[i2]
         contributions = {g: (ll[i1] - ll[i2]) * inv_temp for g, ll in group_ll.items()}
         return Prediction(
             probabilities=dict(zip(self._actions, probs, strict=True)),

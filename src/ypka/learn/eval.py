@@ -3,11 +3,14 @@
 Key invariants:
 - Labels are held in a priority queue and released to ``learner.update`` only once
   ``known_at <= current_arrived`` (strict event-time order; no future leakage).
-- Settings (decay, smoothing, one temperature for the learner, and decision thresholds)
-  are chosen on the first 30% of the time span only, masking any label whose ``known_at``
-  falls after the split boundary.
+- Settings (decay, smoothing, one evidence-only temperature for the learner, and decision
+  thresholds) are chosen on the first 30% of the time span only, masking any label whose
+  ``known_at`` falls after the split boundary and scoring only arrivals whose full horizon
+  settled inside the tuning span.
 - Each baseline tunes its own decay and smoothing independently on the first 30%.
 - The last 70% of the time span is evaluated once, starting from the learned state.
+- Note: when positive outcomes become known sooner than negative horizon outcomes, every
+  decayed rate runs slightly high at any moment; this hits learner and baselines alike.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from typing import Literal
 
 from ypka.learn.baselines import OverallRate, PerKeyRate
 from ypka.learn.nb import NaiveBayes
-from ypka.learn.types import DAY, WEEK, Example, Learner, Prediction, normalize_log_scores
+from ypka.learn.types import DAY, WEEK, Example, Learner, Prediction
 
 _EPS = 1e-15
 
@@ -116,9 +119,30 @@ class BarReport:
     passes_threshold_bar: bool | None
 
 
+@dataclass(frozen=True, slots=True)
+class _RecordedParts:
+    entity: str
+    arrived: float
+    outcome: str
+    known_at: float
+    n_c: tuple[float, ...]
+    log_pi: tuple[float, ...]
+    raw_evidence: tuple[float, ...]
+    group_ll: Mapping[str, tuple[float, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedReplay:
+    nb: NaiveBayes
+    parts: tuple[_RecordedParts, ...]
+    total_examples: int
+    censored: int
+    per_action_counts: Mapping[str, int]
+
+
 _DEFAULT_HALF_LIVES: tuple[float | None, ...] = (14.0 * DAY, 30.0 * DAY, 90.0 * DAY, None)
 _DEFAULT_GROUP_PRIORS: tuple[float, ...] = (1.0, 2.0, 5.0)
-_DEFAULT_TEMPERATURES: tuple[float, ...] = (1.0, 1.5, 2.0, 3.0)
+_DEFAULT_TEMPERATURES: tuple[float, ...] = (1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
 DEFAULT_GRID: tuple[LearnerConfig, ...] = tuple(
     LearnerConfig(half_life=hl, group_prior=gp, temperature=temp)
@@ -185,9 +209,18 @@ def replay(
     examples: Sequence[Example],
     *,
     score_from: float | None = None,
+    score_until: float | None = None,
 ) -> ReplayResult:
-    """Walk ``examples`` in arrival order; update only once ``known_at <= arrived``."""
-    ordered = sorted(enumerate(examples), key=lambda pair: (pair[1].arrived, pair[0]))
+    """Walk ``examples`` in arrival order; update only once ``known_at <= arrived``.
+
+    Only examples with ``arrived >= score_from`` (if given) and ``arrived < score_until``
+    (if given) are included in ``scored``; all labeled examples still update the learner once
+    their ``known_at`` is reached. Same-timestamp arrivals break ties deterministically by
+    ``entity`` then input index.
+    """
+    ordered = sorted(
+        enumerate(examples), key=lambda pair: (pair[1].arrived, pair[1].entity, pair[0])
+    )
     pending: list[tuple[float, int, Example]] = []
     scored: list[ScoredPrediction] = []
     counts: Counter[str] = Counter()
@@ -215,7 +248,7 @@ def replay(
             raise ValueError("labeled examples must have known_at")
         heapq.heappush(pending, (ex.known_at, seq, ex))
 
-        if score_from is None or ex.arrived >= score_from:
+        if _in_score_window(ex.arrived, score_from, score_until):
             counts[ex.outcome] += 1
             scored.append(
                 ScoredPrediction(
@@ -229,21 +262,7 @@ def replay(
                 )
             )
 
-    if scored:
-        mean_ll = sum(s.log_loss for s in scored) / len(scored)
-        mean_br = sum(s.brier for s in scored) / len(scored)
-    else:
-        mean_ll = math.nan
-        mean_br = math.nan
-
-    return ReplayResult(
-        scored=tuple(scored),
-        total_examples=len(ordered),
-        censored=censored,
-        mean_log_loss=mean_ll,
-        mean_brier=mean_br,
-        per_action_counts=dict(counts),
-    )
+    return _build_replay_result(scored, len(ordered), censored, counts)
 
 
 def week_bootstrap_improvement(
@@ -342,17 +361,45 @@ def select_threshold(
     min_precision: float = 0.70,
     min_recall: float = 0.30,
 ) -> ThresholdMetrics:
-    """Choose a probability threshold on the tuning split for ``action``.
+    """Choose a probability threshold on the tuning split for ``action`` in ``O(N log N)``.
 
     If candidates meet both ``min_precision`` and ``min_recall``, picks the one with maximum
     safety margin above both bars. Otherwise maximizes recall among candidates meeting
     ``min_precision``, falling back to maximum F1.
     """
-    if not scored:
+    total = len(scored)
+    if total == 0:
         return ThresholdMetrics(action, 1.0, 0.0, 0.0, 0, 0, 0, 0.0)
 
-    candidates = sorted({s.prediction.probabilities[action] for s in scored}, reverse=True)
-    evaluated = [precision_recall_at(scored, action, t) for t in candidates]
+    by_prob: dict[float, list[bool]] = defaultdict(list)
+    actual_pos = 0
+    for s in scored:
+        is_pos = s.outcome == action
+        if is_pos:
+            actual_pos += 1
+        by_prob[float(s.prediction.probabilities[action])].append(is_pos)
+
+    evaluated: list[ThresholdMetrics] = []
+    pred_pos = 0
+    true_pos = 0
+    for threshold in sorted(by_prob, reverse=True):
+        labels = by_prob[threshold]
+        pred_pos += len(labels)
+        true_pos += sum(1 for is_pos in labels if is_pos)
+        precision = true_pos / pred_pos if pred_pos else 0.0
+        recall = true_pos / actual_pos if actual_pos else 0.0
+        evaluated.append(
+            ThresholdMetrics(
+                action=action,
+                threshold=threshold,
+                precision=precision,
+                recall=recall,
+                predicted_positive=pred_pos,
+                actual_positive=actual_pos,
+                true_positive=true_pos,
+                coverage=pred_pos / total,
+            )
+        )
 
     meets_both = [
         m
@@ -379,7 +426,11 @@ def select_threshold(
 
 
 def ablate_groups(examples: Sequence[Example], drop: Collection[str]) -> list[Example]:
-    """Return a copy of ``examples`` with the named feature groups removed."""
+    """Return a copy of ``examples`` with the named feature groups removed.
+
+    Callers passing an explicit ``feature_groups`` list to ``NaiveBayes`` should also omit
+    ``drop`` from ``feature_groups`` so dropped groups are not scored as constantly absent.
+    """
     dropped = frozenset(drop)
     return [
         Example(
@@ -421,7 +472,9 @@ def tune_and_evaluate(
     """Tune learner and each baseline independently on the first ``tune_fraction``, then test once.
 
     Any example whose ``known_at`` falls after ``split_at`` has its outcome masked during tuning
-    so zero post-split label information influences hyperparameters or thresholds.
+    so zero post-split label information influences hyperparameters or thresholds. Scoring in the
+    tuning split excludes both the initial warmup horizon and the trailing ``max_delay`` window
+    before ``split_at`` so right-censored late arrivals do not bias tuning toward fast outcomes.
     """
     if not examples:
         raise ValueError("examples must not be empty")
@@ -441,16 +494,18 @@ def tune_and_evaluate(
     split_at = t_min + tune_fraction * (t_max - t_min)
 
     tune_examples = _mask_after(examples, split_at)
-    tune_score_from = _tune_warmup_cutoff(tune_examples, t_min, split_at)
+    tune_score_from, tune_score_until = _tune_score_window(tune_examples, t_min, split_at)
 
-    # Temperature scales only predict-time log-scores, so replay once per (half_life, priors).
-    base_tune_cache: dict[tuple[float | None, float, float], ReplayResult] = {}
+    # Temperature scales only predict-time group evidence, so replay unclamped parts once per
+    # (half_life, group_prior, class_prior) and evaluate each temperature without probability
+    # clamping or repeated event-time replays.
+    base_tune_cache: dict[tuple[float | None, float, float], _CachedReplay] = {}
     best_cfg = grid[0]
     best_tune_result: ReplayResult | None = None
     for cfg in grid:
         cache_key = (cfg.half_life, cfg.group_prior, cfg.class_prior)
-        base_res = base_tune_cache.get(cache_key)
-        if base_res is None:
+        cached = base_tune_cache.get(cache_key)
+        if cached is None:
             candidate = NaiveBayes(
                 actions,
                 feature_groups=feature_groups,
@@ -459,9 +514,14 @@ def tune_and_evaluate(
                 group_prior=cfg.group_prior,
                 temperature=1.0,
             )
-            base_res = replay(candidate, tune_examples, score_from=tune_score_from)
-            base_tune_cache[cache_key] = base_res
-        res = base_res if cfg.temperature == 1.0 else _rescale_result(base_res, cfg.temperature)
+            cached = _replay_nb_parts(
+                candidate,
+                tune_examples,
+                score_from=tune_score_from,
+                score_until=tune_score_until,
+            )
+            base_tune_cache[cache_key] = cached
+        res = _result_at_temperature(cached, cfg.temperature)
         if best_tune_result is None or _better_loss(
             res.mean_log_loss, best_tune_result.mean_log_loss
         ):
@@ -478,6 +538,7 @@ def tune_and_evaluate(
             OverallRate(actions, half_life=ocfg.half_life, class_prior=ocfg.class_prior),
             tune_examples,
             score_from=tune_score_from,
+            score_until=tune_score_until,
         )
         if best_overall_tune is None or _better_loss(
             res.mean_log_loss, best_overall_tune.mean_log_loss
@@ -498,6 +559,7 @@ def tune_and_evaluate(
             ),
             tune_examples,
             score_from=tune_score_from,
+            score_until=tune_score_until,
         )
         if best_key_tune is None or _better_loss(res.mean_log_loss, best_key_tune.mean_log_loss):
             best_key_cfg = kcfg
@@ -628,71 +690,159 @@ def tune_and_evaluate(
     )
 
 
-def _rescale_result(base: ReplayResult, temperature: float) -> ReplayResult:
-    """Rescale temperature=1.0 scored predictions without re-running event-time replay."""
-    inv_t = 1.0 / temperature
-    rescaled: list[ScoredPrediction] = []
-    for s in base.scored:
-        actions = tuple(s.prediction.probabilities)
-        scaled_logits = [
-            math.log(max(s.prediction.probabilities[a], _EPS)) * inv_t for a in actions
-        ]
-        probs_list = normalize_log_scores(scaled_logits)
-        probs = dict(zip(actions, probs_list, strict=True))
-        pred = Prediction(
-            probabilities=probs,
-            margin=s.prediction.margin * inv_t,
-            evidence=s.prediction.evidence,
-            contributions={g: v * inv_t for g, v in s.prediction.contributions.items()},
+def _replay_nb_parts(
+    nb: NaiveBayes,
+    examples: Sequence[Example],
+    *,
+    score_from: float | None = None,
+    score_until: float | None = None,
+) -> _CachedReplay:
+    """Replay ``NaiveBayes`` once and retain unclamped ``(log_pi, raw_evidence)`` parts."""
+    ordered = sorted(
+        enumerate(examples), key=lambda pair: (pair[1].arrived, pair[1].entity, pair[0])
+    )
+    pending: list[tuple[float, int, Example]] = []
+    recorded: list[_RecordedParts] = []
+    counts: Counter[str] = Counter()
+    censored = 0
+
+    for seq, ex in ordered:
+        while pending and pending[0][0] <= ex.arrived:
+            known_at, _, ready = heapq.heappop(pending)
+            if ready.outcome is None:
+                continue
+            nb.update(
+                ready.entity,
+                ready.groups,
+                ready.outcome,
+                known_at,
+                exposure=ready.exposure,
+            )
+
+        if ex.outcome is None:
+            censored += 1
+            continue
+
+        if ex.known_at is None:
+            raise ValueError("labeled examples must have known_at")
+
+        if _in_score_window(ex.arrived, score_from, score_until):
+            n_c, log_pi, raw_evidence, group_ll = nb._score_parts(ex.groups, ex.arrived)
+            counts[ex.outcome] += 1
+            recorded.append(
+                _RecordedParts(
+                    entity=ex.entity,
+                    arrived=ex.arrived,
+                    outcome=ex.outcome,
+                    known_at=ex.known_at,
+                    n_c=tuple(n_c),
+                    log_pi=tuple(log_pi),
+                    raw_evidence=tuple(raw_evidence),
+                    group_ll={g: tuple(vals) for g, vals in group_ll.items()},
+                )
+            )
+
+        heapq.heappush(pending, (ex.known_at, seq, ex))
+
+    return _CachedReplay(
+        nb=nb,
+        parts=tuple(recorded),
+        total_examples=len(ordered),
+        censored=censored,
+        per_action_counts=dict(counts),
+    )
+
+
+def _result_at_temperature(cached: _CachedReplay, temperature: float) -> ReplayResult:
+    """Build exact ``ReplayResult`` from unclamped cached parts at any ``temperature``."""
+    scored: list[ScoredPrediction] = []
+    for rec in cached.parts:
+        pred = cached.nb._prediction_from_parts(
+            rec.n_c,
+            rec.log_pi,
+            rec.raw_evidence,
+            rec.group_ll,
+            temperature,
         )
-        rescaled.append(
+        scored.append(
             ScoredPrediction(
-                entity=s.entity,
-                arrived=s.arrived,
-                outcome=s.outcome,
-                known_at=s.known_at,
+                entity=rec.entity,
+                arrived=rec.arrived,
+                outcome=rec.outcome,
+                known_at=rec.known_at,
                 prediction=pred,
-                log_loss=log_loss(probs, s.outcome),
-                brier=brier_score(probs, s.outcome),
+                log_loss=log_loss(pred.probabilities, rec.outcome),
+                brier=brier_score(pred.probabilities, rec.outcome),
             )
         )
-    if rescaled:
-        mean_ll = sum(s.log_loss for s in rescaled) / len(rescaled)
-        mean_br = sum(s.brier for s in rescaled) / len(rescaled)
+    return _build_replay_result(
+        scored, cached.total_examples, cached.censored, cached.per_action_counts
+    )
+
+
+def _build_replay_result(
+    scored: Sequence[ScoredPrediction],
+    total_examples: int,
+    censored: int,
+    counts: Mapping[str, int],
+) -> ReplayResult:
+    if scored:
+        mean_ll = sum(s.log_loss for s in scored) / len(scored)
+        mean_br = sum(s.brier for s in scored) / len(scored)
     else:
         mean_ll = math.nan
         mean_br = math.nan
     return ReplayResult(
-        scored=tuple(rescaled),
-        total_examples=base.total_examples,
-        censored=base.censored,
+        scored=tuple(scored),
+        total_examples=total_examples,
+        censored=censored,
         mean_log_loss=mean_ll,
         mean_brier=mean_br,
-        per_action_counts=base.per_action_counts,
+        per_action_counts=dict(counts),
     )
 
 
-def _tune_warmup_cutoff(
+def _in_score_window(arrived: float, score_from: float | None, score_until: float | None) -> bool:
+    if score_from is not None and arrived < score_from:
+        return False
+    return score_until is None or arrived < score_until
+
+
+def _tune_score_window(
     tune_examples: Sequence[Example],
     t_min: float,
     split_at: float,
-) -> float | None:
-    """Skip initial ``max(known_at - arrived)`` burn-in inside the tuning split."""
+) -> tuple[float | None, float | None]:
+    """Exclude initial burn-in and trailing right-censored horizon inside the tuning split.
+
+    At ``t_min + max_delay`` the very first negative-horizon label has just arrived while an
+    entire horizon of fast positive labels is already loaded, spiking positive rates. Waiting
+    ``2 * max_delay`` lets a full horizon of every class accumulate before tuning scores start.
+    """
     delays = [
         ex.known_at - ex.arrived
         for ex in tune_examples
         if ex.outcome is not None and ex.known_at is not None
     ]
     if not delays:
-        return None
+        return None, None
     max_delay = max(delays)
     if max_delay <= 0.0:
-        return None
-    cutoff = t_min + max_delay
-    post_warmup = sum(1 for ex in tune_examples if ex.outcome is not None and ex.arrived >= cutoff)
-    if post_warmup < 2 or cutoff >= split_at:
-        return None
-    return cutoff
+        return None, None
+
+    right = split_at - max_delay
+    labeled = [ex.arrived for ex in tune_examples if ex.outcome is not None]
+
+    for mult in (2.0, 1.0):
+        left = t_min + mult * max_delay
+        if left < right and sum(1 for t in labeled if left <= t < right) >= 2:
+            return left, right
+    if right > t_min and sum(1 for t in labeled if t < right) >= 2:
+        return None, right
+    left = t_min + max_delay
+    if left < split_at and sum(1 for t in labeled if t >= left) >= 2:
+        return left, None
+    return None, None
 
 
 def _mask_after(examples: Sequence[Example], split_at: float) -> list[Example]:

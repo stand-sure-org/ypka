@@ -394,12 +394,160 @@ def test_pr_auc_handles_perfect_constant_and_empty_positives() -> None:
     assert math.isnan(pr_auc(no_pos, "yes"))
 
 
-def test_temperature_rescaling_matches_direct_replay() -> None:
-    from ypka.learn.eval import _rescale_result
+def test_temperature_rescaling_matches_direct_replay_without_eps_clamping() -> None:
+    """Verify cached temperature rescaling matches direct NaiveBayes even at extreme log-odds."""
+    from ypka.learn.eval import _replay_nb_parts, _result_at_temperature
 
-    stream = make_multi_cue_binary_stream(weeks=6, per_week=20, seed=5)
-    base = replay(NaiveBayes(("quiet", "act"), temperature=1.0), stream)
-    direct = replay(NaiveBayes(("quiet", "act"), temperature=2.5), stream)
-    rescaled = _rescale_result(base, 2.5)
-    assert rescaled.mean_log_loss == pytest.approx(direct.mean_log_loss, abs=1e-11)
-    assert rescaled.mean_brier == pytest.approx(direct.mean_brier, abs=1e-11)
+    # Build 6 strongly predictive groups whose combined T=1.0 log-odds exceed 50 (p << 1e-15).
+    groups_all = ("g1", "g2", "g3", "g4", "g5", "g6")
+    stream: list[Example] = []
+    for i in range(120):
+        is_pos = i % 10 == 0
+        tok = "hot" if is_pos else "cold"
+        stream.append(
+            Example(
+                entity=f"x{i:03d}",
+                groups={g: [tok] for g in groups_all},
+                arrived=float(i) * DAY,
+                outcome="yes" if is_pos else "no",
+                known_at=float(i) * DAY,
+            )
+        )
+    # Surprise positive with all "cold" cues: T=1.0 p(yes) is far below 1e-15.
+    stream.append(
+        Example(
+            entity="surprise",
+            groups={g: ["cold"] for g in groups_all},
+            arrived=121.0 * DAY,
+            outcome="yes",
+            known_at=121.0 * DAY,
+        )
+    )
+
+    cached = _replay_nb_parts(
+        NaiveBayes(("no", "yes"), feature_groups=groups_all, half_life=None, group_prior=0.5),
+        stream,
+    )
+    rescaled = _result_at_temperature(cached, 3.0)
+    direct = replay(
+        NaiveBayes(
+            ("no", "yes"),
+            feature_groups=groups_all,
+            half_life=None,
+            group_prior=0.5,
+            temperature=3.0,
+        ),
+        stream,
+    )
+    assert rescaled.scored[-1].log_loss == pytest.approx(direct.scored[-1].log_loss, abs=1e-12)
+    assert rescaled.mean_log_loss == pytest.approx(direct.mean_log_loss, abs=1e-12)
+    assert rescaled.mean_brier == pytest.approx(direct.mean_brier, abs=1e-12)
+
+
+def test_evidence_only_temperature_beats_overall_on_rare_correlated_groups() -> None:
+    """Regression test for Round 4 #1: 10% positives with one signal copied into 4 groups."""
+    import random
+
+    from ypka.learn import OverallRate
+
+    rng = random.Random(123)  # noqa: S311 - deterministic invented data
+    groups = ("g1", "g2", "g3", "g4")
+    stream: list[Example] = []
+    for i in range(2000):
+        sig = "hot" if rng.random() < 0.15 else "cold"
+        p_pos = 0.55 if sig == "hot" else 0.02
+        outcome = "yes" if rng.random() < p_pos else "no"
+        stream.append(
+            Example(
+                entity=f"c{i:04d}",
+                groups={g: [sig] for g in groups},
+                arrived=float(i) * 3600.0,
+                outcome=outcome,
+                known_at=float(i) * 3600.0,
+            )
+        )
+
+    overall = replay(OverallRate(("no", "yes"), half_life=None), stream)
+    nb_t1 = replay(
+        NaiveBayes(("no", "yes"), feature_groups=groups, half_life=None, temperature=1.0),
+        stream,
+    )
+    nb_t4 = replay(
+        NaiveBayes(("no", "yes"), feature_groups=groups, half_life=None, temperature=4.0),
+        stream,
+    )
+    # T=1 over-counts the 4 identical copies and loses to OverallRate; evidence-only T=4 wins.
+    assert nb_t1.mean_log_loss > overall.mean_log_loss
+    assert nb_t4.mean_log_loss < overall.mean_log_loss * 0.85
+
+
+def test_tune_window_excludes_right_censored_horizon_tail() -> None:
+    """Regression test for Round 4 #2: trailing horizon before split_at must not be scored."""
+    import random
+
+    rng = random.Random(77)  # noqa: S311 - deterministic invented data
+    t0 = 1_700_000_000.0
+    horizon = 7.0 * DAY
+    span = 100.0 * DAY
+    split_at = t0 + 0.30 * span  # 30 days
+
+    # 10% positives known in 0.5 days; 90% negatives known at +7 days.
+    stream: list[Example] = []
+    for i in range(600):
+        arrived = t0 + (i / 600.0) * span
+        is_pos = rng.random() < 0.10
+        outcome = "act" if is_pos else "quiet"
+        known_at = arrived + (0.5 * DAY if is_pos else horizon)
+        stream.append(
+            Example(
+                entity=f"rc{i:04d}",
+                groups={"key": [f"k{i % 6}"], "cue": ["a" if is_pos else "b"]},
+                arrived=arrived,
+                outcome=outcome,
+                known_at=known_at,
+            )
+        )
+
+    report = tune_and_evaluate(
+        stream,
+        ("quiet", "act"),
+        key_group="key",
+        feature_groups=("key", "cue"),
+        grid=(LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),),
+        overall_grid=(OverallConfig(half_life=30.0 * DAY),),
+        key_grid=(KeyConfig(half_life=30.0 * DAY, key_prior=2.0),),
+        positive_action="act",
+        bootstrap_resamples=100,
+    )
+    assert report.tune_threshold is not None
+    # Expected scored positives in tuning are ONLY arrivals in [t0 + 2*horizon, split_at - horizon),
+    # excluding both the asymmetric cold-start burn-in and the right-censored 100%-positive tail.
+    expected_pos = sum(
+        1
+        for ex in stream
+        if ex.outcome == "act" and (t0 + 2.0 * horizon) <= ex.arrived < (split_at - horizon)
+    )
+    unbiased_tail_pos = sum(
+        1 for ex in stream if ex.outcome == "act" and (split_at - horizon) <= ex.arrived < split_at
+    )
+    assert unbiased_tail_pos > 0
+    assert report.tune_threshold.actual_positive == expected_pos
+
+
+def test_select_threshold_matches_precision_recall_at_and_handles_ties() -> None:
+    from ypka.learn import precision_recall_at, select_threshold
+
+    stream = make_multi_cue_binary_stream(weeks=12, per_week=25, seed=9)
+    res = replay(NaiveBayes(("quiet", "act")), stream)
+    chosen = select_threshold(res.scored, "act", min_precision=0.70, min_recall=0.30)
+    rechecked = precision_recall_at(res.scored, "act", chosen.threshold)
+    assert chosen == rechecked
+
+
+def test_replay_tie_breaks_equal_arrivals_by_entity() -> None:
+    a = Example("e_a", {"k": ["same"]}, arrived=100.0, outcome="yes", known_at=100.0)
+    b = Example("e_b", {"k": ["same"]}, arrived=100.0, outcome="no", known_at=100.0)
+    c = Example("e_c", {"k": ["same"]}, arrived=101.0, outcome="yes", known_at=101.0)
+    r1 = replay(NaiveBayes(("no", "yes"), feature_groups=("k",)), [a, b, c])
+    r2 = replay(NaiveBayes(("no", "yes"), feature_groups=("k",)), [b, a, c])
+    assert r1 == r2

@@ -212,23 +212,32 @@ def test_per_group_prior_mapping_and_dynamic_groups() -> None:
     assert prior_term + sum(pred.contributions.values()) == pytest.approx(pred.margin, abs=1e-12)
 
 
-def test_temperature_cools_probabilities_and_preserves_contribution_sum() -> None:
+def test_temperature_cools_evidence_only_and_preserves_prior_and_contribution_sum() -> None:
     nb_hot = NaiveBayes(("no", "yes"), feature_groups=("g1", "g2"), half_life=None, temperature=1.0)
     nb_cool = NaiveBayes(
         ("no", "yes"), feature_groups=("g1", "g2"), half_life=None, temperature=2.5
     )
-    for i in range(10):
-        nb_hot.update(f"y{i}", {"g1": ["a"], "g2": ["b"]}, "yes", at=float(i))
-        nb_cool.update(f"y{i}", {"g1": ["a"], "g2": ["b"]}, "yes", at=float(i))
-    for i in range(10, 20):
+    # 90% "no", 10% "yes" so prior is strongly skewed; verify temperature leaves prior untouched.
+    for i in range(9):
         nb_hot.update(f"n{i}", {"g1": ["c"], "g2": ["d"]}, "no", at=float(i))
         nb_cool.update(f"n{i}", {"g1": ["c"], "g2": ["d"]}, "no", at=float(i))
+    nb_hot.update("y0", {"g1": ["a"], "g2": ["b"]}, "yes", at=9.0)
+    nb_cool.update("y0", {"g1": ["a"], "g2": ["b"]}, "yes", at=9.0)
 
-    p_hot = nb_hot.predict("p", {"g1": ["a"], "g2": ["b"]}, at=21.0)
-    p_cool = nb_cool.predict("p", {"g1": ["a"], "g2": ["b"]}, at=21.0)
-    assert p_hot.probabilities["yes"] > p_cool.probabilities["yes"] > 0.5
-    assert p_cool.margin == pytest.approx(p_hot.margin / 2.5, abs=1e-12)
-    prior_term = nb_cool.prior_margin(21.0, "yes", "no")
+    # On completely unseen tokens (zero evidence), both temperatures match the exact prior.
+    p_unseen_hot = nb_hot.predict("u", {"g1": ["u1"], "g2": ["u2"]}, at=10.0)
+    p_unseen_cool = nb_cool.predict("u", {"g1": ["u1"], "g2": ["u2"]}, at=10.0)
+    assert p_unseen_cool.probabilities == pytest.approx(p_unseen_hot.probabilities, abs=1e-12)
+    assert nb_cool.prior_margin(10.0, "no", "yes") == pytest.approx(
+        nb_hot.prior_margin(10.0, "no", "yes"), abs=1e-12
+    )
+
+    # On seen evidence, temperature scales contributions only; margin = prior_margin + sum(contrib).
+    p_hot = nb_hot.predict("p", {"g1": ["a"], "g2": ["b"]}, at=10.0)
+    p_cool = nb_cool.predict("p", {"g1": ["a"], "g2": ["b"]}, at=10.0)
+    assert p_hot.probabilities["yes"] > p_cool.probabilities["yes"]
+    ranked = sorted(("no", "yes"), key=lambda a: (-p_cool.probabilities[a], a))
+    prior_term = nb_cool.prior_margin(10.0, ranked[0], ranked[1])
     assert prior_term + sum(p_cool.contributions.values()) == pytest.approx(
         p_cool.margin, abs=1e-12
     )
