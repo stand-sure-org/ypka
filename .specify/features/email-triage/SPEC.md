@@ -48,8 +48,8 @@
 | FR-018 | Baselines: the overall rate, and the rate per sender smoothed toward the overall rate. Both learn under FR-017. Each has its own decay and smoothing, chosen for itself under FR-020, so the learner is not compared with a weakened baseline. | D9 |
 | FR-019 | History answers one question: replied within 7 days, or not, for messages at least 30 days old. It has no time for flagging or archiving, so those are never mixed with labels from snapshots. | D7 |
 | FR-020 | Settings (decay, smoothing, one temperature on the evidence, not on the overall rate, and the threshold) are chosen on the first 30% of the time span, using only labels known by its end and scoring only arrivals before the trailing horizon window. The rest is run once, starting from what was learned in the first part. | D9 |
-| FR-023 | The history run has two halves. `tune` sees only mail that arrived before the split and labels known by it, and writes its choices to a file. `test` takes only that file, with the same code and accounts. | FR-020 |
-| FR-024 | `test` runs once. It leaves a mark before the first score and refuses if there is one. After a crash, running it again is a decision written in `reviews/`. | D9 |
+| FR-023 | The history run has two halves. `tune` sees only mail that arrived before the split and labels known by it, and writes its choices to a file. `test` takes only that file, with the same code and accounts. `tune` first rehearses all of `test` on the first part alone, and says only that it worked. | FR-020 |
+| FR-024 | `test` runs once. It leaves a mark before the first score and refuses if there is one. What can be checked is checked before the mark: an earlier result, the settings, and that the number of examples, in all and in the first part, is within 1% of what `tune` saw. A refusal does not say which. After a crash, running it again is a decision written in `reviews/`. | D9 |
 
 ## Exposure
 
@@ -72,13 +72,17 @@ Measured on the last 70% of the time span, all listed accounts together; each is
 
 
 **How the bar is computed** (fixed 2026-12-29, before any run; source: D9)
-- **Span:** from the first to the last example's arrival, all accounts together, with one split time. The 30-day age limit counts from the moment `tune` ran.
-- **NFR-001:** the better baseline is picked once, on the whole 70%. The improvement is relative to it; 5% is the point estimate, and the interval must be above zero.
+- **Span:** from the first to the last example's arrival, all accounts together, with one split time. It starts at the first of four weeks in a row with at least 5 examples each, so stray old dates cannot stretch it.
+- **Enough to tune on:** the part of the first 30% that is scored has at least 12 weeks with mail, 30 replies and 30 messages without one. Otherwise there is no run.
+- **Age:** the 30-day age limit counts from the moment `tune` ran.
+- **NFR-001:** the better baseline is picked once, on the whole 70%. The improvement is relative to it; 5% is the point estimate, and the interval must be above zero. Here and below, the unrounded figure decides.
 - **NFR-002:** judged on the 70% only. If no threshold meets the bar in tuning, the best fallback is used and the report says so. The same holds for the baseline.
 - **NFR-003:** relative to the full learner, point estimates; settings are chosen again after a removal. Sender groups are sender and domain; mailing-list marks belong to the others.
 - **Accounts and years** are slices of one learner's scores.
 - **Forgetting:** half-lives of 14, 30, 90, 180 and 365 days, or none, are offered to the learner and to both baselines.
-- **Published:** relative improvements, the interval, pass or fail, and rounded precision and recall. Other figures can give away how often the owner replies, and stay on the Mac.
+- **Known limit:** mail marked "answered" with no reply found is left out (FR-006), and that mark may be younger than the split. The index cannot tell. How many were left out is kept on the Mac.
+- **Record:** the digest of the settings file and the commit are posted on the pull request before `test`, so that a second run or an edited file would show.
+- **Published:** relative improvements, the interval, pass or fail, and rounded precision and recall. Precision and recall are withheld for the overall rate, and for any rule that says "reply" to half the mail or more, since its precision is close to the reply rate. Other figures can give away how often the owner replies, and stay on the Mac.
 
 If NFR-001 fails, try one other learner behind the same interface, once, and report it as a second attempt on the same data. If that fails too, stop and report.
 Accuracy is not used: always saying "no reply" would score well.
