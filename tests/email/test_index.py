@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from tests.email.fakes import DAY, LISTED, OTHER, FakeIndex
+from ypka.email.index import IndexChanged, read
+
+
+@pytest.fixture
+def index(tmp_path: Path) -> FakeIndex:
+    return FakeIndex(tmp_path / "Envelope Index")
+
+
+def test_reads_received_and_sent_mail_of_a_listed_account(index: FakeIndex) -> None:
+    index.add(11, DAY, inbox=True)
+    index.add(12, 2 * DAY, sent=True, refs=(11,))
+    got = read(index.path, [LISTED])
+    assert [(m.message_id, m.sent, m.inbox) for m in got] == [(11, False, True), (12, True, False)]
+    assert got[1].refs == frozenset({11})
+
+
+def test_other_accounts_and_local_stores_are_never_read(index: FakeIndex) -> None:
+    index.add(11, DAY, account=OTHER)
+    index.add(12, DAY, account="local", box="Old")
+    assert read(index.path, [LISTED]) == []
+
+
+def test_an_empty_allowlist_reads_nothing(index: FakeIndex) -> None:
+    index.add(11, DAY)
+    assert read(index.path, []) == []
+
+
+def test_a_local_store_cannot_be_listed(index: FakeIndex) -> None:
+    index.add(11, DAY, account="local", box="Old")
+    with pytest.raises(IndexChanged):
+        read(index.path, ["ON-THIS-MAC"])
+
+
+def test_an_account_without_the_expected_mailboxes_is_refused(index: FakeIndex) -> None:
+    index.box("imap://ACCOUNT-3/INBOX", ("ACCOUNT-3", "INBOX"))
+    with pytest.raises(IndexChanged):
+        read(index.path, ["ACCOUNT-3"])
+
+
+def test_deleted_and_undated_rows_are_left_out(index: FakeIndex) -> None:
+    index.add(11, DAY, deleted=1)
+    index.add(12, 0)
+    assert read(index.path, [LISTED]) == []
+
+
+def test_a_message_in_two_accounts_is_read_once(index: FakeIndex) -> None:
+    index.add(11, 2 * DAY)
+    index.add(11, DAY, account=OTHER)
+    got = read(index.path, [LISTED, OTHER])
+    assert [m.at for m in got] == [DAY]
+
+
+def test_a_missing_column_stops_the_reader(index: FakeIndex) -> None:
+    index.db.execute("ALTER TABLE messages DROP COLUMN list_id_hash")
+    with pytest.raises(IndexChanged, match="messages"):
+        read(index.path, [LISTED])
+
+
+def test_the_index_is_opened_read_only(index: FakeIndex, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+    real = sqlite3.connect
+
+    def spy(target: str, **kwargs: object) -> sqlite3.Connection:
+        opened.append(target)
+        return real(target, uri=True)
+
+    monkeypatch.setattr("ypka.email.index.sqlite3.connect", spy)
+    before = index.path.read_bytes()
+    read(index.path, [LISTED])
+    assert opened[0].endswith("?mode=ro")
+    assert index.path.read_bytes() == before
+
+
+def test_a_missing_file_is_not_created(tmp_path: Path) -> None:
+    with pytest.raises(IndexChanged):
+        read(tmp_path / "none", [LISTED])
+    assert not (tmp_path / "none").exists()
+
+
+def test_a_message_never_shows_its_text_when_printed(index: FakeIndex) -> None:
+    index.add(11, DAY, sender="ann@example.com", subject="Salary")
+    shown = repr(read(index.path, [LISTED]))
+    assert "ann" not in shown
+    assert "Salary" not in shown
