@@ -17,6 +17,8 @@ from itertools import pairwise
 from typing import Literal
 from urllib.parse import urlsplit
 
+from ypka.email.index import Message as Stored
+
 type Client = Literal["gmail web", "proton web", "proton app", "mail app"]
 
 LONGEST_LOOK_S = 120.0
@@ -55,8 +57,8 @@ class Message:
     key: str
     """Opaque (NFR-006), as is ``thread``."""
     thread: str
-    account: str = field(repr=False)
-    """The account's address, as the client's title shows it."""
+    addresses: frozenset[str] = field(repr=False)
+    """Those of the account it is in: a client's title shows one of them."""
     subject: str = field(repr=False)
     arrived: float
 
@@ -73,6 +75,8 @@ class Matches:
     matches: tuple[Match, ...]
     ambiguous: int
     """Titles that fit messages of more than one thread: counted, never guessed."""
+    other_account: int
+    """Titles that name an account which is not read."""
     unmatched: int
     """Titles that name a message, but none that is known."""
     unread: int
@@ -126,19 +130,51 @@ def match(sightings: Iterable[Sighting], messages: Iterable[Message]) -> Matches
             found.append(got)
         elif got:
             tally[got] += 1
-    return Matches(tuple(found), tally["ambiguous"], tally["unmatched"], tally["unread"])
+    return Matches(
+        tuple(found),
+        tally["ambiguous"],
+        tally["other account"],
+        tally["unmatched"],
+        tally["unread"],
+    )
 
 
-def _index(messages: Iterable[Message]) -> dict[str, list[Message]]:
+def received(mail: Iterable[Stored]) -> list[Message]:
+    """What the owner received, from Mail.app's index. An account's own addresses are those it has
+    sent from: Mail.app's index names the account by an id only."""
+    mail = list(mail)
+    own: dict[str, set[str]] = defaultdict(set)
+    for m in mail:
+        if m.sent and m.sender:
+            own[m.account].add(_even(m.sender))
+    addresses = {account: frozenset(found) for account, found in own.items()}
+    return [
+        Message(
+            str(m.message_id), str(m.thread), addresses.get(m.account, frozenset()), m.subject, m.at
+        )
+        for m in mail
+        if not m.sent
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class _Index:
+    by_subject: Mapping[str, Sequence[Message]] = field(repr=False)
+    addresses: frozenset[str] = field(repr=False)
+
+
+def _index(messages: Iterable[Message]) -> _Index:
     by_subject: dict[str, list[Message]] = defaultdict(list)
+    sets: set[frozenset[str]] = set()  # one per account, so few
     for message in messages:
         by_subject[_plain(message.subject)].append(message)
-    return by_subject
+        sets.add(message.addresses)
+    return _Index(by_subject, frozenset().union(*sets))
 
 
 def _find(
-    seen: Sighting, index: Mapping[str, Sequence[Message]]
-) -> Match | Literal["ambiguous", "unmatched", "unread"] | None:
+    seen: Sighting, index: _Index
+) -> Match | Literal["ambiguous", "other account", "unmatched", "unread"] | None:
     """The message a sighting shows, or why there is none; None if it shows no message at all."""
     client = _client(seen)
     if client is None:
@@ -150,11 +186,13 @@ def _find(
     subject = _plain(shown)
     if not subject or _LIST.fullmatch(_even(shown)):
         return None
+    address = _even(account) if account is not None else None
+    if address is not None and address not in index.addresses:
+        return "other account"
     fits = [
         m
-        for m in index.get(subject, ())
-        if m.arrived < math.floor(seen.at) + 1
-        and (account is None or _even(m.account) == _even(account))
+        for m in index.by_subject.get(subject, ())
+        if m.arrived < math.floor(seen.at) + 1 and (address is None or address in m.addresses)
     ]
     if not fits:
         return "unmatched"

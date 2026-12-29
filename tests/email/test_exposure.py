@@ -14,8 +14,10 @@ from ypka.email.exposure import (
     Sighting,
     exposures,
     match,
+    received,
     score,
 )
+from ypka.email.index import Message as Stored
 
 ME = "me@example.com"
 GMAIL = "https://mail.google.com/mail/u/0/"
@@ -29,8 +31,8 @@ def other(at):
     return Sighting(f"s{at}", at, "Ghostty", None, "~/work")
 
 
-def mail(key, subject, arrived=0, thread=None, account=ME):
-    return Message(key, thread or key, account, subject, arrived)
+def mail(key, subject, arrived=0, thread=None, own=(ME,)):
+    return Message(key, thread or key, frozenset(own), subject, arrived)
 
 
 LUNCH = mail("m1", "Lunch on Friday")
@@ -100,11 +102,22 @@ def test_re_inbox_is_a_message():
 def test_an_account_that_is_not_read_does_not_lend_its_titles():
     seen = Sighting("s", 10, "Google Chrome", GMAIL, "Lunch on Friday - you@example.net - Gmail")
     got = match([seen], [LUNCH])
-    assert (got.matches, got.unmatched) == ((), 1)
+    assert (got.matches, got.unmatched, got.other_account) == ((), 0, 1)
+
+
+def test_any_address_of_the_account_will_do_whatever_its_capitals():
+    seen = Sighting("s", 10, "Google Chrome", GMAIL, "Lunch on Friday - Me@Work.example - Gmail")
+    assert keys([seen], [mail("m1", "Lunch on Friday", own=(ME, "me@work.example"))]) == ["m1"]
+
+
+def test_an_address_two_accounts_share_is_ambiguous_only_if_both_fit():
+    both = [mail("a", "Daily report"), mail("b", "Daily report", own=(ME, "you@example.net"))]
+    assert match([gmail(10, "Daily report")], both).ambiguous == 1
+    assert keys([gmail(10, "Daily report")], both[1:]) == ["b"]
 
 
 def test_the_account_tells_two_messages_with_one_subject_apart():
-    both = [mail("a", "Daily report"), mail("b", "Daily report", account="you@example.net")]
+    both = [mail("a", "Daily report"), mail("b", "Daily report", own=("you@example.net",))]
     assert keys([gmail(10, "Daily report")], both) == ["a"]
 
 
@@ -140,6 +153,45 @@ def test_the_same_subject_in_two_threads_is_counted_and_not_guessed():
 def test_a_message_without_a_subject_is_never_matched(subject):
     seen = Sighting("s", 10, "Mail", None, subject)
     assert match([seen], [mail("m", subject)]).matches == ()
+
+
+# --- from Mail.app's index ---
+
+
+def stored(number, sender="ann@example.org", account="A", sent=False, **more):
+    fields = {"at": number, "subject": "Lunch", "thread": 1, "in_list": False} | more
+    return Stored(
+        message_id=number, account=account, sender=sender, sent=sent, unsubscribe=False,
+        refs=frozenset(), inbox=True, answered=False, **fields,
+    )  # fmt: skip
+
+
+def test_an_accounts_addresses_are_those_it_has_sent_from():
+    got = received(
+        [
+            stored(1),
+            stored(2, "Me@Example.com", sent=True),
+            stored(3, "me@work.example", sent=True),
+            stored(4, account="B"),
+            stored(5, "you@example.net", account="B", sent=True),
+        ]
+    )
+    assert [(m.key, m.thread, m.arrived) for m in got] == [("1", "1", 1), ("4", "1", 4)]
+    assert [m.addresses for m in got] == [
+        {"me@example.com", "me@work.example"},
+        {"you@example.net"},
+    ]
+
+
+def test_the_owners_own_reply_is_not_what_was_looked_at():
+    thread = received([stored(1), stored(5, ME, sent=True)])
+    assert keys([gmail(10, "Lunch")], thread) == ["1"]
+
+
+def test_what_is_taken_from_the_index_does_not_show_its_text():
+    shown = repr(received([stored(1), stored(5, ME, sent=True)]))
+    assert "unch" not in shown
+    assert "example" not in shown
 
 
 # --- how long: an estimate ---

@@ -1,8 +1,10 @@
 import json
+from types import SimpleNamespace
 
 import pytest
+from nats.errors import NoRespondersError
 
-from ypka.email.sightings import PAGE, Incomplete, read
+from ypka.email.sightings import PAGE, Incomplete, asker, read, schaumbett
 
 
 class Memory:
@@ -111,3 +113,48 @@ async def test_an_answer_of_another_shape_is_an_error(answer):
 
     with pytest.raises(Incomplete):
         await read(answers, DAY, DAY + 60)
+
+
+# --- the connection ---
+
+
+class Server:
+    def __init__(self, answer):
+        self.answer, self.asked = answer, []
+
+    async def request(self, subject, data, timeout):
+        self.asked.append((subject, json.loads(data)))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return SimpleNamespace(data=self.answer)
+
+
+async def test_a_request_goes_to_schaumbetts_service():
+    server = Server(b'{"hits": []}')
+    assert await asker(server)("recent", {"limit": 5}) == {"hits": []}
+    assert server.asked == [("schaumbett.v1.recent", {"limit": 5})]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [b"An invented title", b"\xff", NoRespondersError(), TimeoutError("An invented title")],
+)
+async def test_a_failed_request_quotes_nothing(answer):
+    with pytest.raises(Incomplete) as caught:
+        await asker(Server(answer))("recent", {})
+    assert "invented" not in str(caught.value)
+    assert caught.value.__suppress_context__
+
+
+async def test_only_this_mac_is_asked():
+    with pytest.raises(ValueError, match="loopback"):
+        async with schaumbett("x", "nats://example.com:4222"):
+            pass
+
+
+async def test_a_server_that_is_down_is_said_without_its_address(monkeypatch):
+    monkeypatch.setattr("ypka.email.sightings.CONNECT_S", 0.2)
+    with pytest.raises(Incomplete) as caught:
+        async with schaumbett("x", "nats://127.0.0.1:1"):
+            pass
+    assert "127" not in str(caught.value)
