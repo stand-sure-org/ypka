@@ -114,6 +114,10 @@ class Item:
     """From an earlier page, with nothing about it on the screen since."""
     was: list[str] = field(default_factory=list)
     """Earlier words for the same work, kept in case it was not the same."""
+    key: str = ""
+    """The page and id under which it was first shown; empty when this page is the first."""
+    follow_up: bool = False
+    """The owner asked to see it again. Only the owner's next mark ends it (S4)."""
 
     def named(self) -> dict[int, Ref]:
         """Only what ``text`` itself names: earlier words do not decide what becomes of it."""
@@ -222,7 +226,9 @@ def confirm(items: Sequence[Item], model: Model) -> None:
     own in both, that stopped (DESIGN 8)."""
     for item in items:
         note = item.settled_by
-        if item.kind not in PENDING or note is None or not _share_a_word(item, note):
+        if item.follow_up or item.kind not in PENDING or note is None:
+            continue
+        if not _share_a_word(item, note):
             continue
         user = f"OPEN ITEM ({item.project}, {item.kind}): {item.text}\n\nLATER NOTE: {note.text}"
         try:
@@ -345,7 +351,7 @@ def settle(items: Sequence[Item]) -> None:
             # Not merged, whatever a model made of a later note.
             item.over, item.settled_by = False, None
         elif m and states <= {"merged", "closed"}:
-            item.kind = "open" if m["rest"].strip(" .") else "done"
+            item.kind = "open" if item.follow_up or m["rest"].strip(" .") else "done"
 
 
 def add_awaiting(items: list[Item], awaiting: Sequence[Ref], projects: Sequence[str]) -> None:

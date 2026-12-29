@@ -57,14 +57,7 @@ def locked(directory: Path) -> Iterator[None]:
 
 class Store:
     def __init__(self, directory: Path) -> None:
-        private_dir(directory)
-        path = directory / "events.db"
-        # Made here, not by SQLite, so it is never readable by others, whatever the umask.
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        os.fchmod(fd, 0o600)
-        os.close(fd)
-        self._db = sqlite3.connect(path)
-        self._db.execute("PRAGMA secure_delete = ON")
+        self._db = private_db(directory, "events.db")
         with self._db:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS event (id TEXT PRIMARY KEY, ts_ms INTEGER NOT NULL,"
@@ -105,6 +98,18 @@ class Store:
 
     def close(self) -> None:
         self._db.close()
+
+
+def private_db(directory: Path, name: str) -> sqlite3.Connection:
+    private_dir(directory)
+    path = directory / name
+    # Made here, not by SQLite, so it is never readable by others, whatever the umask.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    os.close(fd)
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA secure_delete = ON")
+    return db
 
 
 def private_dir(directory: Path) -> None:

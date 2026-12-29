@@ -139,6 +139,8 @@ def _row(number: str, i: Item, briefs: str) -> str:
     if s := i.settled_by:
         sure = "probably settled, not repeated;" if i.over else "maybe settled"
         doubt += f' <span class="doubt">{sure} at {s.hour[-2:]}:00: {escape(s.text)}</span>'
+    if i.follow_up:
+        doubt += " <strong>You asked to follow this up.</strong>"
     if i.since:
         doubt += f" <small>(since {escape(i.since)}:00)</small>"
     if i.was:

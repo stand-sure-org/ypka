@@ -10,6 +10,7 @@ See [the design](.specify/features/standup-digest/DESIGN.md).
 uv sync --group dev
 uv run pytest
 fnox exec -- uv run ypka digest           # collect, then write the page (needs SeeSaw's consumer password)
+uv run ypka digest review                 # mark the items in the browser, until ctrl-c
 uv run ypka digest status                 # counts only
 ```
 
