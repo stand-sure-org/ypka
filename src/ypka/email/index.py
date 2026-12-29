@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
@@ -75,12 +76,28 @@ def read(path: Path, accounts: Sequence[str]) -> list[Message]:
     """The mail of the listed accounts, oldest first, each message once."""
     if not accounts:
         return []
+    with _opened(path) as db:
+        return _read(db, accounts)
+
+
+def read_with_aside(path: Path, accounts: Sequence[str]) -> tuple[list[Message], dict[int, str]]:
+    """The mail as ``read`` gives it, and what is in the trash or in spam: id to ``trash`` or
+    ``spam``. Both come from one view, so a message on its way is in one of them. Mail.app does not
+    keep every trashed message, so a message may still be in neither."""
+    if not accounts:
+        return [], {}
+    with _opened(path) as db:
+        return _read(db, accounts), _aside(db, accounts)
+
+
+@contextmanager
+def _opened(path: Path) -> Iterator[sqlite3.Connection]:
     db = None
     try:
         db = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
         db.execute("BEGIN")  # one view of the file while Mail.app writes to it
         _check(db)
-        return _read(db, accounts)
+        yield db
     except sqlite3.Error as exc:  # the type only: a message can quote a value
         raise IndexChanged(f"Mail.app's index cannot be read ({type(exc).__name__})") from None
     finally:
@@ -88,37 +105,23 @@ def read(path: Path, accounts: Sequence[str]) -> list[Message]:
             db.close()
 
 
-def set_aside(path: Path, accounts: Sequence[str]) -> dict[int, str]:
-    """The listed accounts' messages in the trash or in spam: id to ``trash`` or ``spam``. Mail.app
-    does not keep every trashed message, so one may be in neither place."""
-    if not accounts:
-        return {}
-    db = None
-    try:
-        db = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
-        db.execute("BEGIN")
-        _check(db)
-        kinds = {
-            row: kind
-            for row, url in db.execute("SELECT ROWID, url FROM mailboxes")
-            if (kind := ASIDE.get(_place(url, accounts) or ""))
-        }
-        labelled = {
-            message: kinds[mailbox]
-            for message, mailbox in db.execute("SELECT message_id, mailbox_id FROM labels")
-            if mailbox in kinds
-        }
-        rows = db.execute("SELECT ROWID, message_id, mailbox FROM messages WHERE deleted = 0")
-        return {
-            mid: kind
-            for row, mid, mailbox in rows
-            if (kind := kinds.get(mailbox) or labelled.get(row))
-        }
-    except sqlite3.Error as exc:
-        raise IndexChanged(f"Mail.app's index cannot be read ({type(exc).__name__})") from None
-    finally:
-        if db is not None:
-            db.close()
+def _aside(db: sqlite3.Connection, accounts: Sequence[str]) -> dict[int, str]:
+    kinds = {
+        row: kind
+        for row, url in db.execute("SELECT ROWID, url FROM mailboxes")
+        if (kind := ASIDE.get(_place(url, accounts) or ""))
+    }
+    labelled = {
+        message: kinds[mailbox]
+        for message, mailbox in db.execute("SELECT message_id, mailbox_id FROM labels")
+        if mailbox in kinds
+    }
+    rows = db.execute(
+        "SELECT ROWID, message_id, mailbox FROM messages WHERE deleted = 0 AND message_id != 0"
+    )
+    return {
+        mid: kind for row, mid, mailbox in rows if (kind := kinds.get(mailbox) or labelled.get(row))
+    }
 
 
 def _place(url: str, accounts: Sequence[str]) -> str | None:

@@ -95,12 +95,18 @@ The history run showed that the learner beat a sender table over years, not that
 
 | ID | Requirement | Source |
 |---|---|---|
-| NFR-011 | **Question:** will the owner open this message within 7 days of its arrival? "Opened" is known at the look that first saw it read; "not opened" 7 days after arrival. A message already read at its first look is left out. Replies are reported beside it, but are too rare to decide on. | D3, D9 |
-| NFR-012 | **When and how:** once, by the rules of NFR-001 and "How the bar is computed", as soon as there are 12 weeks of looks and the scored 70% has 100 messages of each outcome. Counting labels is allowed before; scoring them is not. Reported with and without changes that 10 or more messages made in the same look (FR-009). | D9 |
-| NFR-013 | **Stop rule:** if NFR-001 fails on live labels, or the labels are not there after 26 weeks, the recorder is removed and email learning ends with a report. No second learner is tried on them. If it passes, suggestions still need NFR-002 on the same labels, and the owner's agreement. | D9, D1 |
+| NFR-011 | **Question:** will the owner open this message within 7 days of its arrival? Only mail that arrived after the recorder's first look counts. "Opened" is known at the look that first saw it read, even if that was its first look; "not opened" 7 days after arrival, also when it vanished unread. Mail opened together with 9 or more others in one look is left out (FR-009). | D15, D9 |
+| NFR-012 | **When and how:** scored once, 25 weeks after the first look. The first 8 weeks are for tuning, by FR-020, and need 30 scored messages of each outcome. The next 16 weeks are the test and need 100 of each. The last week lets the labels settle; there is no 30-day limit. If a number is missing, wait until week 32 and score then. Counting labels is allowed before; scoring is not. The bar is NFR-001, computed as for the history run in all else. | D9 |
+| NFR-013 | **Stop rule:** if NFR-001 fails, or a number is still missing in week 32, email learning ends with a report. No second learner is tried on these labels. Either way the recorder is then removed and its store deleted, unless the owner decides otherwise. | D9, D1, D5 |
+| NFR-014 | **Before any suggestion:** NFR-002's precision and recall are not enough for "opened", since a rule that flags everything could reach them if much is opened. The learner's precision must also be at least 5 points above the better baseline's when that flags the same number of messages, with a 95% interval (resampling whole weeks) above zero. And the owner agrees. | D9, D15 |
 
-What "opened" means in each client, and whether tools or other devices set it, is measured in E5. If a client's opening cannot be told from
-a tool's, NFR-011 is decided anew before anything is scored.
+**Decided now, reported beside it:** the result with mail opened in bulk, and without mail already read at its first look, since a filter can mark mail read. Gaps
+between looks of more than an hour are counted and reported: Mail.app or the Mac was asleep.
+
+**To settle before scoring:** what "opened" means in each client, and whether a tool or another device sets it (E5). If a tool's opening cannot be told from
+the owner's, NFR-011 is decided anew before anything is scored.
+
+**Known limit:** 16 test weeks make a wide interval. A small real gain can fail; that is accepted.
 
 ## Privacy
 

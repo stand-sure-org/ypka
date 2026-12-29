@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import sqlite3
 import sys
 import time
 from collections import Counter
@@ -47,9 +46,8 @@ def take(directory: Path, mail_index: Path, accounts: Sequence[str], *, now: int
     """One look. Returns counts only."""
     if not accounts:
         raise Refused("no accounts are listed, so nothing is read")
-    accounts = sorted(accounts)
-    mail = index.read(mail_index, accounts)
-    aside = index.set_aside(mail_index, accounts)
+    accounts = sorted(set(accounts))
+    mail, aside = index.read_with_aside(mail_index, accounts)
     if not mail:
         raise Refused("the index holds no mail; Mail.app may be rebuilding it")
     key = load_key(directory)
@@ -102,6 +100,8 @@ def take(directory: Path, mail_index: Path, accounts: Sequence[str], *, now: int
 
 def status(directory: Path) -> dict[str, object]:
     """Counts and times, for this Mac only (NFR-010)."""
+    if not (directory / "snapshots.db").exists():
+        return {"looks": 0}
     db = private_db(directory, "snapshots.db")
     try:
         db.executescript(SCHEMA)
@@ -127,10 +127,12 @@ def _state(m: Message, replied: dict[int, int]) -> str:
 
 
 def _gone(before: str, place: str | None) -> str:
-    """It left all mail. Nobody unread or unflagged it, so those stay as they were last seen."""
+    """It left all mail. Nobody unread or unflagged it, so those stay as they were last seen,
+    and so does "trash" when the index forgets the message altogether."""
     was = dict(zip(FACTS, before, strict=True))
     was |= {"there": "0", "inbox": "0"}
-    was |= {kind: str(int(place == kind)) for kind in ("trash", "spam")}
+    if place is not None:
+        was |= {kind: str(int(place == kind)) for kind in ("trash", "spam")}
     return "".join(was[fact] for fact in FACTS)
 
 
@@ -154,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Refused as exc:
         print(f"ypka: {exc}", file=sys.stderr)
         return 2
-    except (Exception, sqlite3.Error) as exc:  # the type only: a message can quote the mail
+    except Exception as exc:  # the type only: a message can quote the mail
         print(f"ypka: no look was saved ({type(exc).__name__})", file=sys.stderr)
         return 1
     print(json.dumps(found, sort_keys=True))

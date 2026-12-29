@@ -100,6 +100,22 @@ def test_trashed_or_vanished_mail_keeps_what_was_seen_before(rec: Recorder, kept
     assert len(rec.rows("SELECT features FROM message")) == 2  # still there to learn from
 
 
+def test_trashed_then_forgotten_is_still_trashed_until_it_is_back(rec: Recorder) -> None:
+    rec.fake.add(1, NOW - DAY)
+    rec.fake.add(2, NOW - DAY)
+    all_mail = rec.fake.db.execute("SELECT mailbox FROM messages").fetchone()[0]
+    rec.look()
+    rec.set(1, mailbox=rec.fake.box(TRASH, (LISTED, "Trash")))
+    rec.look()
+    rec.set(1, deleted=1)
+    assert rec.look()["changes"] == 0
+    rec.set(1, deleted=0, mailbox=all_mail)
+    rec.look()
+    assert rec.rows("SELECT fact, value FROM change ORDER BY seen, fact") == [
+        ("there", 0), ("trash", 1), ("there", 1), ("trash", 0),
+    ]  # fmt: skip
+
+
 def test_changes_made_together_are_counted(rec: Recorder) -> None:
     for number in range(1, 13):
         rec.fake.add(number, NOW - DAY)
@@ -142,6 +158,14 @@ def test_an_empty_index_or_no_list_saves_nothing(rec: Recorder) -> None:
     assert not (rec.directory / "snapshots.db").exists()
 
 
+def test_status_counts_and_creates_nothing(rec: Recorder) -> None:
+    assert snapshots.status(rec.directory) == {"looks": 0}
+    assert not rec.directory.exists()
+    rec.fake.add(1, NOW - DAY)
+    rec.look(LISTED, OTHER, LISTED)
+    assert snapshots.status(rec.directory)["messages"] == 1
+
+
 def test_an_account_that_is_not_listed_is_not_recorded(rec: Recorder) -> None:
     rec.fake.add(1, NOW - DAY)
     rec.fake.add(2, NOW - DAY, account=OTHER)
@@ -169,7 +193,7 @@ def test_an_error_is_told_by_its_type_only(
     (rec.directory / "accounts").write_text(LISTED)
     monkeypatch.setattr(snapshots, "default_dir", lambda: rec.directory.parent / "digest")
     monkeypatch.setattr(snapshots.index, "default_path", lambda: rec.fake.path)
-    monkeypatch.setattr(snapshots.index, "read", fail)
+    monkeypatch.setattr(snapshots.index, "read_with_aside", fail)
     assert snapshots.main(["take"]) == 1
     printed = "".join(capsys.readouterr())
     assert "ValueError" in printed
