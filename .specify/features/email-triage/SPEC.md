@@ -1,8 +1,8 @@
 # Spec: email triage and the shared learner
 
-**Version:** 0.1
+**Version:** 0.2
 **Date:** 2026-12-29
-**Changes:** v0.1: first version, from DECISION 0.1.
+**Changes:** v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
 
 ## Reading mail
 
@@ -47,7 +47,7 @@
 | FR-017 | Walk through messages in order of arrival: predict, and learn from a label only once it could have been known. A reply is known when it is sent; "no reply" only when the horizon has passed. | D9 |
 | FR-018 | Baselines: the overall rate, and the rate per sender smoothed toward the overall rate. Both learn under FR-017. Each has its own decay and smoothing, chosen for itself under FR-020, so the learner is not compared with a weakened baseline. | D9 |
 | FR-019 | History answers one question: replied within 7 days, or not, for messages at least 30 days old. It has no time for flagging or archiving, so those are never mixed with labels from snapshots. | D7 |
-| FR-020 | Settings (decay, smoothing, one temperature, the threshold) are chosen on the first 30% of the time span, using only labels known by its end. The rest is run once, starting from what was learned in the first part. | D9 |
+| FR-020 | Settings (decay, smoothing, one temperature on the evidence, not on the overall rate, and the threshold) are chosen on the first 30% of the time span, using only labels known by its end and scoring only arrivals before the trailing horizon window. The rest is run once, starting from what was learned in the first part. | D9 |
 
 ## Exposure
 
