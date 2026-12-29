@@ -76,3 +76,38 @@ async def test_a_refusal_is_an_error_and_does_not_quote_it():
 
 async def test_nothing_held_is_an_empty_list():
     assert await read(Shifted([]), DAY, DAY + 60) == []
+
+
+async def test_the_order_within_a_second_is_kept():
+    got = await read(Shifted([5_100, 5_500, 5_900]), DAY, DAY + 60)
+    assert [s.id for s in got] == ["i0", "i1", "i2"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"captured_at": "2026-01-02T00:00:01"},
+        {"captured_at": None},
+        {"id": None},
+        {"id": ""},
+        {"title": 3},
+        {"url": ["An invented title"]},
+        {"app": 1},
+    ],
+)
+async def test_a_hit_of_another_shape_is_an_error(bad):
+    async def answers(what, body):
+        return {"hits": [hit(1000, "a") | bad]}
+
+    with pytest.raises(Incomplete) as caught:
+        await read(answers, DAY, DAY + 60)
+    assert "invented" not in str(caught.value)
+
+
+@pytest.mark.parametrize("answer", [None, [], {"hits": [None]}, {"hits": None}])
+async def test_an_answer_of_another_shape_is_an_error(answer):
+    async def answers(what, body):
+        return answer
+
+    with pytest.raises(Incomplete):
+        await read(answers, DAY, DAY + 60)

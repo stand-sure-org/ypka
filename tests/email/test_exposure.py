@@ -29,8 +29,8 @@ def other(at):
     return Sighting(f"s{at}", at, "Ghostty", None, "~/work")
 
 
-def mail(key, subject, arrived=0, thread=None):
-    return Message(key, thread or key, subject, arrived)
+def mail(key, subject, arrived=0, thread=None, account=ME):
+    return Message(key, thread or key, account, subject, arrived)
 
 
 LUNCH = mail("m1", "Lunch on Friday")
@@ -93,9 +93,37 @@ def test_a_list_of_messages_is_not_a_message(folder):
     assert (got.matches, got.unmatched) == ((), 0)
 
 
+def test_re_inbox_is_a_message():
+    assert keys([gmail(10, "Re: Inbox")], [mail("m9", "Re: Inbox")]) == ["m9"]
+
+
+def test_an_account_that_is_not_read_does_not_lend_its_titles():
+    seen = Sighting("s", 10, "Google Chrome", GMAIL, "Lunch on Friday - you@example.net - Gmail")
+    got = match([seen], [LUNCH])
+    assert (got.matches, got.unmatched) == ((), 1)
+
+
+def test_the_account_tells_two_messages_with_one_subject_apart():
+    both = [mail("a", "Daily report"), mail("b", "Daily report", account="you@example.net")]
+    assert keys([gmail(10, "Daily report")], both) == ["a"]
+
+
+@pytest.mark.parametrize("who", ["alice@example.com", ME])
+def test_a_title_cut_short_names_nothing(who):
+    seen = Sighting("s", 10, "Google Chrome", GMAIL, f"Lunch on Friday - {who} - and much mo")
+    got = match([seen], [LUNCH])
+    assert (got.matches, got.unread) == ((), 1)
+
+
 def test_a_message_cannot_be_seen_before_it_arrives():
     got = match([gmail(10, "Lunch on Friday")], [mail("m1", "Lunch on Friday", arrived=11)])
     assert (got.matches, got.unmatched) == ((), 1)
+
+
+def test_a_sight_is_cut_to_its_second_so_mail_of_that_second_counts():
+    two = [mail("old", "Weekly sync", arrived=1), mail("new", "Weekly sync", arrived=10.4)]
+    got = match([gmail(10, "Weekly sync")], two)
+    assert (got.matches, got.ambiguous) == ((), 1)
 
 
 def test_in_one_thread_the_newest_message_that_had_arrived_is_meant():
@@ -125,6 +153,11 @@ def test_the_look_lasts_until_the_next_event_of_any_app():
 def test_a_long_silence_counts_only_up_to_the_cap():
     seen = [gmail(10, "Lunch on Friday"), other(9_999)]
     assert exposures(seen, [LUNCH])[0].estimated_s == LONGEST_LOOK_S
+
+
+def test_a_glance_within_one_second_is_not_a_long_look():
+    seen = [gmail(10, "Lunch on Friday"), other(10), other(610)]
+    assert exposures(seen, [LUNCH])[0].estimated_s == 0
 
 
 def test_with_no_later_event_the_time_is_not_known():
@@ -164,17 +197,23 @@ def test_a_message_is_frozen():
 
 # --- NFR-009 ---
 
+WEB = "gmail web"
 
-def session(right, wrong, opened=20):
-    """Messages opened a minute apart; some are matched, some to a message not opened."""
-    openings = [Opening(f"k{i}", i * 60) for i in range(opened)]
-    found = [Match(f"k{i}", "gmail web", i * 60 + 2) for i in range(right)]
-    found += [Match("z", "gmail web", i * 60 + 2) for i in range(right, right + wrong)]
-    return score(found, openings, "gmail web")
+
+def openings(n=20, apart=60):
+    return [Opening(f"k{i}", i * apart) for i in range(n)]
+
+
+def right(n):
+    return [Match(f"k{i}", WEB, i * 60 + 2) for i in range(n)]
+
+
+def strays(first, n):
+    return [Match("z", WEB, i * 60 + 2) for i in range(first, first + n)]
 
 
 @pytest.mark.parametrize(
-    ("right", "wrong", "opened", "passes"),
+    ("good", "bad", "opened", "passes"),
     [
         (16, 1, 20, True),
         (20, 0, 20, True),
@@ -183,30 +222,63 @@ def session(right, wrong, opened=20):
         (16, 0, 16, False),
     ],
 )
-def test_the_bar(right, wrong, opened, passes):
-    got = session(right, wrong, opened)
-    assert (got.right, got.wrong, got.missed) == (right, wrong, opened - right - wrong)
+def test_the_bar(good, bad, opened, passes):
+    got = score(right(good) + strays(good, bad), openings(opened), WEB, opened * 60)
+    assert (got.right, got.wrong, got.missed) == (good, bad, opened - good - bad)
     assert got.passes is passes
 
 
-def test_an_opening_matched_right_and_wrong_is_wrong():
-    found = [Match("a", "gmail web", 1), Match("b", "gmail web", 30)]
-    got = score(found, [Opening("a", 0)], "gmail web")
-    assert (got.right, got.wrong) == (0, 1)
+def test_an_opening_matched_right_and_wrong_is_not_right():
+    found = [Match("a", WEB, 1), Match("b", WEB, 30)]
+    got = score(found, [Opening("a", 0)], WEB, 60)
+    assert (got.right, got.wrong, got.missed) == (0, 1, 0)
 
 
 def test_one_opened_message_taken_for_another_is_wrong():
-    found = [Match("b", "gmail web", 30), Match("b", "gmail web", 70)]
-    got = score(found, [Opening("a", 0), Opening("b", 60)], "gmail web")
+    found = [Match("b", WEB, 30), Match("b", WEB, 70)]
+    got = score(found, [Opening("a", 0), Opening("b", 60)], WEB, 120)
     assert (got.right, got.wrong) == (1, 1)
 
 
+def test_every_wrong_message_counts_even_within_one_opening():
+    found = right(16) + [Match(f"z{i}", WEB, 19 * 60 + i) for i in range(5)]
+    got = score(found, openings(), WEB, 1200)
+    assert (got.wrong, got.missed, got.passes) == (5, 3, False)
+
+
 def test_a_late_sight_of_the_message_before_is_not_a_mistake():
-    found = [Match("a", "gmail web", 61), Match("b", "gmail web", 63)]
-    got = score(found, [Opening("a", 0), Opening("b", 60)], "gmail web")
-    assert (got.right, got.wrong, got.missed) == (1, 0, 1)
+    found = [Match("a", WEB, 5), Match("a", WEB, 61), Match("b", WEB, 63)]
+    got = score(found, [Opening("a", 0), Opening("b", 60)], WEB, 120)
+    assert (got.right, got.wrong, got.missed) == (2, 0, 0)
 
 
-def test_another_client_and_what_came_before_are_left_out():
-    found = [Match("z", "mail app", 5), Match("z", "gmail web", -5), Match("a", "gmail web", 5)]
-    assert score(found, [Opening("a", 0)], "gmail web").right == 1
+def test_always_naming_the_message_before_is_a_mistake_and_not_lateness():
+    found = right(16) + [Match(f"k{i - 1}", WEB, i * 60 + 4) for i in range(16, 20)]
+    got = score(found, openings(), WEB, 1200)
+    assert (got.wrong, got.passes) == (3, False)  # k15 had been seen, so its echo is late
+
+
+def test_a_sight_cut_to_the_second_belongs_to_the_opening_of_that_second():
+    found = [Match("a", WEB, 1), Match("b", WEB, 60)]
+    got = score(found, [Opening("a", 0), Opening("b", 60.8)], WEB, 120)
+    assert (got.right, got.wrong) == (2, 0)
+
+
+def test_only_this_client_and_the_session_itself_count():
+    found = [Match("z", "mail app", 5), *(Match("z", WEB, t) for t in (-5, 60, 999))]
+    got = score([*found, Match("a", WEB, 5)], [Opening("a", 0)], WEB, 60)
+    assert (got.right, got.wrong) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("opened", "end"),
+    [
+        ([Opening("a", 0), Opening("a", 60)], 120),
+        ([Opening("a", 0), Opening("b", 9)], 60),
+        ([Opening("a", 0)], 9),
+    ],
+    ids=["one message twice", "too close", "ended too soon"],
+)
+def test_a_session_that_cannot_be_scored_is_refused(opened, end):
+    with pytest.raises(ValueError, match="session"):
+        score([], opened, WEB, end)

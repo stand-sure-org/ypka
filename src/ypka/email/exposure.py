@@ -7,10 +7,11 @@ How each client writes its titles is an assumption until the session with test m
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
-from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Literal
@@ -21,18 +22,20 @@ type Client = Literal["gmail web", "proton web", "proton app", "mail app"]
 LONGEST_LOOK_S = 120.0
 """SeeSaw reports changes, so silence may be reading or an empty chair. Longer is not counted."""
 LATE_S = 5.0
-"""A sight of the message before, this soon after the next one was opened, is only late."""
+"""A sight of the message before, this soon after the next one was opened, is only late, if that
+message had been seen in its own time."""
+APART_S = 10.0
+"""The least time between two openings of a session."""
 KNOWN, FEWEST_RIGHT, MOST_WRONG = 20, 16, 1  # NFR-009
 
 _HOSTS: dict[str, Client] = {"mail.google.com": "gmail web", "mail.proton.me": "proton web"}
 _APPS: dict[str, Client] = {"Proton Mail": "proton app", "Mail": "mail app"}
-# "<subject> - <account> - Gmail", or with bars. Greedy: a subject may hold the separator too.
-_TITLE = re.compile(r"(?P<subject>.*)(?: - | \| )[^\s@|]+@[^\s@|]+(?: - | \| ).+", re.DOTALL)
+_CHROME = " - Google Chrome"
 _LIST = re.compile(
     r"(?:inbox|starred|snoozed|sent|sent mail|drafts|all mail|spam|trash|archive|search results)"
     r"(?: \([\d.,]+\))?"
 )
-_REPLY = re.compile(r"(?:(?:re|fwd?|aw|wg|sv) ?: ?)+")
+_REPLY = re.compile(r"(?:(?:re|fwd?) ?: ?)+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +44,7 @@ class Sighting:
 
     id: str
     at: float
+    """Cut to the whole second, as Schaumbett gives it."""
     app: str | None
     url: str | None = field(repr=False)
     title: str | None = field(repr=False)
@@ -51,6 +55,8 @@ class Message:
     key: str
     """Opaque (NFR-006), as is ``thread``."""
     thread: str
+    account: str = field(repr=False)
+    """The account's address, as the client's title shows it."""
     subject: str = field(repr=False)
     arrived: float
 
@@ -68,7 +74,9 @@ class Matches:
     ambiguous: int
     """Titles that fit messages of more than one thread: counted, never guessed."""
     unmatched: int
-    """Titles of a mail client that fit no message."""
+    """Titles that name a message, but none that is known."""
+    unread: int
+    """Titles of a mail client that are not written as expected."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +89,8 @@ class Exposure:
     last_seen: float
     sightings: int
     estimated_s: float | None
-    """From each sighting to the next event of any app. None if nothing came later."""
+    """From each sighting to the next event of any app; 0 is less than a second. None if nothing
+    came later."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,11 +105,11 @@ class Opening:
 class Score:
     opened: int
     right: int
+    """Openings matched to their own message and to no other."""
     wrong: int
-
-    @property
-    def missed(self) -> int:
-        return self.opened - self.right - self.wrong
+    """Matches to another message, each message once per opening."""
+    missed: int
+    """Openings matched to nothing."""
 
     @property
     def passes(self) -> bool:
@@ -108,64 +117,97 @@ class Score:
 
 
 def match(sightings: Iterable[Sighting], messages: Iterable[Message]) -> Matches:
+    index = _index(messages)
+    found: list[Match] = []
+    tally: Counter[str] = Counter()
+    for seen in sightings:
+        got = _find(seen, index)
+        if isinstance(got, Match):
+            found.append(got)
+        elif got:
+            tally[got] += 1
+    return Matches(tuple(found), tally["ambiguous"], tally["unmatched"], tally["unread"])
+
+
+def _index(messages: Iterable[Message]) -> dict[str, list[Message]]:
     by_subject: dict[str, list[Message]] = defaultdict(list)
     for message in messages:
         by_subject[_plain(message.subject)].append(message)
-    found: list[Match] = []
-    ambiguous = unmatched = 0
-    for seen in sightings:
-        client = _client(seen)
-        subject = _subject(seen, client) if client else ""
-        if client is None or not subject:
-            continue
-        fits = [m for m in by_subject.get(subject, ()) if m.arrived <= seen.at]
-        if not fits:
-            unmatched += 1
-        elif len({m.thread for m in fits}) > 1:
-            ambiguous += 1
-        else:
-            found.append(Match(max(fits, key=lambda m: m.arrived).key, client, seen.at))
-    return Matches(tuple(found), ambiguous, unmatched)
+    return by_subject
+
+
+def _find(
+    seen: Sighting, index: Mapping[str, Sequence[Message]]
+) -> Match | Literal["ambiguous", "unmatched", "unread"] | None:
+    """The message a sighting shows, or why there is none; None if it shows no message at all."""
+    client = _client(seen)
+    if client is None:
+        return None
+    named = _named(seen.title or "", client)
+    if named is None:
+        return "unread"
+    shown, account = named
+    subject = _plain(shown)
+    if not subject or _LIST.fullmatch(_even(shown)):
+        return None
+    fits = [
+        m
+        for m in index.get(subject, ())
+        if m.arrived < math.floor(seen.at) + 1
+        and (account is None or _even(m.account) == _even(account))
+    ]
+    if not fits:
+        return "unmatched"
+    if len({m.thread for m in fits}) > 1:
+        return "ambiguous"
+    return Match(max(fits, key=lambda m: m.arrived).key, client, seen.at)
 
 
 def exposures(sightings: Iterable[Sighting], messages: Iterable[Message]) -> list[Exposure]:
-    """One row per message and client. Give every app's events: they end a look."""
+    """One row per message and client. Give every app's events, since they end a look, and those
+    of one second in the order they happened."""
     ordered = sorted(sightings, key=lambda s: s.at)
-    times = sorted({s.at for s in ordered})
-    looks = {a: min(b - a, LONGEST_LOOK_S) for a, b in pairwise(times)}
-    rows: dict[tuple[str, Client], set[float]] = defaultdict(set)
-    counts: dict[tuple[str, Client], int] = defaultdict(int)
-    for m in match(ordered, messages).matches:
-        rows[m.message, m.client].add(m.at)
-        counts[m.message, m.client] += 1
+    index = _index(messages)
+    rows: dict[tuple[str, Client], list[tuple[float, float | None]]] = defaultdict(list)
+    for n, seen in enumerate(ordered):
+        later = ordered[n + 1].at if n + 1 < len(ordered) else None
+        look = min(later - seen.at, LONGEST_LOOK_S) if later is not None else None
+        got = _find(seen, index)
+        if isinstance(got, Match):
+            rows[got.message, got.client].append((seen.at, look))
     out = []
-    for (message, client), at in rows.items():
-        known = [looks[t] for t in at if t in looks]
-        total = sum(known) if known else None
-        n = counts[message, client]
-        out.append(Exposure(message, client, min(at), max(at), n, total))
+    for (message, client), looks in rows.items():
+        times = [at for at, _ in looks]
+        timed = [look for _, look in looks if look is not None]
+        total = sum(timed) if timed else None
+        out.append(Exposure(message, client, min(times), max(times), len(looks), total))
     return out
 
 
-def score(found: Iterable[Match], openings: Sequence[Opening], client: Client) -> Score:
-    """Each opening is right, wrong or missed; one matched both ways is wrong. It lasts until the
-    next opening."""
+def score(found: Iterable[Match], openings: Sequence[Opening], client: Client, end: float) -> Score:
+    """How well a session's openings were recognized. Each lasts until the next, the last until
+    ``end``. Raises ``ValueError`` for a session that cannot be judged."""
     ordered = sorted(openings, key=lambda o: o.at)
+    if len({o.message for o in ordered}) < len(ordered):
+        raise ValueError("a session opens each message once")
+    starts = [o.at for o in ordered] + [end]
+    if any(b - a < APART_S for a, b in pairwise(starts)):
+        raise ValueError(f"a session leaves {APART_S:.0f} s after each opening")
     mine = [m for m in found if m.client == client]
-    right = wrong = 0
-    for n, opening in enumerate(ordered):
-        end = ordered[n + 1].at if n + 1 < len(ordered) else float("inf")
-        before = ordered[n - 1].message if n else None
+    right = wrong = missed = 0
+    before: str | None = None  # the opening before, if it was recognized
+    for opening, (a, b) in zip(ordered, pairwise(map(math.floor, starts)), strict=True):
         named = {
             m.message
             for m in mine
-            if opening.at <= m.at < end and not (m.message == before and m.at < opening.at + LATE_S)
+            if a <= m.at < b and not (m.message == before and m.at < a + LATE_S)
         }
-        if named - {opening.message}:
-            wrong += 1
-        elif named:
-            right += 1
-    return Score(len(ordered), right, wrong)
+        others = named - {opening.message}
+        wrong += len(others)
+        right += named == {opening.message}
+        missed += not named
+        before = opening.message if opening.message in named else None
+    return Score(len(ordered), right, wrong, missed)
 
 
 def _client(seen: Sighting) -> Client | None:
@@ -177,17 +219,30 @@ def _client(seen: Sighting) -> Client | None:
     return _APPS.get(seen.app or "")
 
 
-def _subject(seen: Sighting, client: Client) -> str:
-    """The subject the title names, made plain; empty for a list of messages."""
-    title = seen.title or ""
-    if client != "mail app":  # its windows are titled with the subject alone
-        named = _TITLE.fullmatch(title)
-        title = named["subject"] if named else ""
-    subject = _plain(title)
-    return "" if _LIST.fullmatch(subject) else subject
+def _named(title: str, client: Client) -> tuple[str, str | None] | None:
+    """The subject and account in a title such as "<subject> - <account> - Gmail". None if it is
+    not written so: SeeSaw cuts long titles, and what is left must not pass for a short one."""
+    if client == "mail app":  # its windows are titled with the subject alone
+        return title, None
+    if client != "proton app" and _CHROME in title:  # a profile's name may follow
+        title = title[: title.rindex(_CHROME)]
+    bar = " - " if client == "gmail web" else " | "
+    parts = title.rsplit(bar, 2)
+    if len(parts) != 3 or "@" not in parts[1]:
+        return None
+    subject, account, brand = parts
+    if client == "gmail web":  # an organization's is "<its name> Mail"
+        written = brand == "Gmail" or brand.endswith(" Mail")
+    else:
+        written = brand == "Proton Mail"
+    return (subject, account) if written else None
+
+
+def _even(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
 def _plain(subject: str) -> str:
-    text = " ".join(unicodedata.normalize("NFKC", subject).casefold().split())
+    text = _even(subject)
     marks = _REPLY.match(text)
     return text[marks.end() :] if marks else text
