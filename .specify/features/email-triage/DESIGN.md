@@ -1,8 +1,8 @@
 # Design: email triage and the shared learner
 
-**Version:** 0.1
+**Version:** 0.2
 **Date:** 2026-12-29
-**Changes:** v0.1: first version, from DECISION 0.1 and SPEC 0.1.
+**Changes:** v0.2: where SeeSaw allows this reading, and how the test session works (section 5; from SPEC 0.4). v0.1: first version, from DECISION 0.1 and SPEC 0.1.
 
 ## 1. Parts
 
@@ -78,6 +78,16 @@ code as `seesaw-consumer`: `recent` and `get` were tried on 2026-12-29 and answe
 A request returns at most 50 items and its times are whole seconds, so page with `until`, one second of overlap, and drop repeats. Page text is short, so messages are matched on title and time.
 There is no useful exposure history yet, only what comes from now on.
 Times come from the payload's `ts_ms`; the memo's is up to 5 seconds later. Mail.app and Proton's app give almost no exposure (D12), so a missing value means "not known", never "not seen".
+
+**Allowed by SeeSaw as it is.** Its `contracts/README.md` ("Schaumbett's service") lets `seesaw-consumer` ask `schaumbett.v1.>`, and names `recent` and `get`. Its
+capture-gate DESIGN 9.2, which FR-040 there refers to for permissions, says the same, and so do Schaumbett's FR-064 and FR-065. No new permission, route or restart is needed.
+
+**The test session** (`ypka.email.session`, PLAN E5). A voice paces the owner: a prompt in a terminal would put the message before on screen again, which counts as a wrong match.
+- `openings`: 20 messages, back to the list after each. `score` compares them with SeeSaw's events (NFR-009) against all received mail, not only the test messages.
+- `actions`: one message per action. The index is read every 3 seconds, and for 15 minutes after the last action, since a change made elsewhere reaches Mail.app later.
+- The test mail must come from an account that is not listed: mail from a listed one is the owner's own, and is never an example (FR-004).
+- A title is shown only as its shape, `<S> - <A> - Gmail`, so that a wrong assumption about a client's titles can be found without a second session.
+- hermod and huginn keep no log of what they did, so after the fact a tool's action cannot be told from the owner's.
 
 ## 6. The causal graph: an assumption, not a finding
 
