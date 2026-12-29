@@ -198,3 +198,12 @@ def test_an_error_is_told_by_its_type_only(
     printed = "".join(capsys.readouterr())
     assert "ValueError" in printed
     assert "secret" not in printed
+
+
+def test_mail_between_the_owners_accounts_is_never_recorded(rec: Recorder) -> None:
+    rec.fake.add(1, NOW - DAY, account=OTHER, sent=True, sender="me@other.invalid")
+    rec.fake.add(2, NOW, inbox=True, sender="me@other.invalid")
+    rec.fake.add(3, NOW, inbox=True, sender="friend@example.invalid")
+    assert rec.look()["watched"] == 1
+    rec.fake.add(2, NOW, account=OTHER, sent=True, sender="me@other.invalid")
+    assert rec.look() == {"watched": 1, "new": 0, "changes": 0}

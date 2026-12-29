@@ -164,7 +164,7 @@ def _own_addresses(mail: Iterable[Stored]) -> dict[str, str]:
     senders: dict[str, Counter[str]] = defaultdict(Counter)
     for m in mail:
         if m.sent and m.sender:
-            senders[m.account][_even(m.sender)] += 1
+            senders[m.account][even(m.sender)] += 1
     own = {}
     for account, tally in senders.items():
         address, n = tally.most_common(1)[0]
@@ -184,8 +184,8 @@ def _index(messages: Iterable[Message]) -> _Index:
     by_subject: dict[str, list[Message]] = defaultdict(list)
     addresses: set[str] = set()
     for message in messages:
-        by_subject[_plain(message.subject)].append(message)
-        addresses.add(_even(message.address))
+        by_subject[plain(message.subject)].append(message)
+        addresses.add(even(message.address))
     return _Index(by_subject, frozenset(addresses))
 
 
@@ -193,23 +193,23 @@ def _find(
     seen: Sighting, index: _Index
 ) -> Match | Literal["ambiguous", "other account", "unmatched", "unread"] | None:
     """The message a sighting shows, or why there is none; None if it shows no message at all."""
-    client = _client(seen)
+    client = client_of(seen)
     if client is None:
         return None
     named = _named(seen.title or "", client)
     if named is None:
         return "unread"
     shown, account = named
-    subject = _plain(shown)
-    if not subject or _LIST.fullmatch(_even(shown)):
+    subject = plain(shown)
+    if not subject or _LIST.fullmatch(even(shown)):
         return None
-    address = _even(account) if account is not None else None
+    address = even(account) if account is not None else None
     if address is not None and address not in index.addresses:
         return "other account"
     fits = [
         m
         for m in index.by_subject.get(subject, ())
-        if m.arrived < math.floor(seen.at) + 1 and (address is None or address == _even(m.address))
+        if m.arrived < math.floor(seen.at) + 1 and (address is None or address == even(m.address))
     ]
     if not fits:
         return "unmatched"
@@ -265,7 +265,7 @@ def score(found: Iterable[Match], openings: Sequence[Opening], client: Client, e
     return Score(len(ordered), right, wrong, missed)
 
 
-def _client(seen: Sighting) -> Client | None:
+def client_of(seen: Sighting) -> Client | None:
     if seen.url:
         try:
             return _HOSTS.get(urlsplit(seen.url).hostname or "")
@@ -293,11 +293,11 @@ def _named(title: str, client: Client) -> tuple[str, str | None] | None:
     return (subject, account) if written else None
 
 
-def _even(text: str) -> str:
+def even(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-def _plain(subject: str) -> str:
-    text = _even(subject)
+def plain(subject: str) -> str:
+    text = even(subject)
     marks = _REPLY.match(text)
     return text[marks.end() :] if marks else text

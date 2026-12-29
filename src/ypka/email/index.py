@@ -7,7 +7,7 @@ Errors name a table, never a value.
 from __future__ import annotations
 
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -31,6 +31,9 @@ NEEDED = {
 
 
 ASIDE = {"[gmail]/trash": "trash", "[gmail]/bin": "trash", "[gmail]/spam": "spam"}
+
+OWN = 0.01
+"""The share of the sent mail an address needs to count as the owner's."""
 
 
 class IndexChanged(Exception):
@@ -202,7 +205,16 @@ def _read(db: sqlite3.Connection, accounts: Sequence[str]) -> list[Message]:
         )
         first = found.get(mid)
         found[mid] = copy if first is None else _merged(first, copy)
-    return list(found.values())
+    own = _own(found.values())
+    return [m for m in found.values() if m.sent or m.sender.casefold() not in own]
+
+
+def _own(mail: Iterable[Message]) -> set[str]:
+    """The addresses the owner sends from. Mail.app can keep a copy of the owner's mail that is not
+    marked as sent, under another id, and mail between two accounts may arrive before its sent copy
+    is there. Neither is received mail. A rare address may be someone else's mail, filed as sent."""
+    senders = Counter(m.sender.casefold() for m in mail if m.sent and m.sender)
+    return {address for address, n in senders.items() if n >= OWN * senders.total()}
 
 
 def _merged(first: Message, copy: Message) -> Message:
