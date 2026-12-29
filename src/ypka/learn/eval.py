@@ -107,12 +107,15 @@ class TunedThreshold:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TunedThreshold:
+        action = data["action"]
+        if not isinstance(action, str) or not action:
+            raise ValueError("threshold action must be a non-empty string")
         return cls(
-            action=str(data["action"]),
-            threshold=_finite_float(data["threshold"], "threshold"),
-            precision=_finite_float(data["precision"], "precision"),
-            recall=_finite_float(data["recall"], "recall"),
-            coverage=_finite_float(data["coverage"], "coverage"),
+            action=action,
+            threshold=_unit_float(data["threshold"], "threshold"),
+            precision=_unit_float(data["precision"], "precision"),
+            recall=_unit_float(data["recall"], "recall"),
+            coverage=_unit_float(data["coverage"], "coverage"),
             met_bar=bool(data["met_bar"]),
         )
 
@@ -185,7 +188,12 @@ class KeyConfig:
 
 @dataclass(frozen=True, slots=True)
 class Settings:
-    """Frozen, JSON-serializable tuning artifact (no example counts)."""
+    """Frozen, JSON-serializable tuning artifact (no example counts).
+
+    Note: ``key_group`` is not required to appear in ``feature_groups`` because ablation runs
+    (e.g., dropping the primary key group) legitimately keep ``PerKeyRate`` anchored on
+    ``key_group`` while omitting it from ``feature_groups``.
+    """
 
     split_at: float
     actions: tuple[str, ...]
@@ -231,43 +239,61 @@ class Settings:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Settings:
         actions = validate_actions(data["actions"])
+        key_group = data["key_group"]
+        if not isinstance(key_group, str) or not key_group:
+            raise ValueError("key_group must be a non-empty string")
         raw_groups = data["feature_groups"]
-        if not isinstance(raw_groups, list | tuple) or not all(
-            isinstance(g, str) and g for g in raw_groups
+        if (
+            not isinstance(raw_groups, list | tuple)
+            or not raw_groups
+            or not all(isinstance(g, str) and g for g in raw_groups)
         ):
-            raise ValueError("feature_groups must be a sequence of non-empty strings")
+            raise ValueError("feature_groups must be a non-empty sequence of non-empty strings")
         positive_action = data.get("positive_action")
         if positive_action is not None and positive_action not in actions:
             raise ValueError(f"positive_action {positive_action!r} not in actions")
+
+        tune_thr = (
+            TunedThreshold.from_dict(data["tune_threshold"])
+            if data.get("tune_threshold") is not None
+            else None
+        )
+        overall_thr = (
+            TunedThreshold.from_dict(data["overall_tune_threshold"])
+            if data.get("overall_tune_threshold") is not None
+            else None
+        )
+        key_thr = (
+            TunedThreshold.from_dict(data["key_tune_threshold"])
+            if data.get("key_tune_threshold") is not None
+            else None
+        )
+        thresholds = (tune_thr, overall_thr, key_thr)
+        if positive_action is not None:
+            if any(t is None for t in thresholds):
+                raise ValueError("settings with positive_action must include all tuned thresholds")
+            if any(t is not None and t.action != positive_action for t in thresholds):
+                raise ValueError("threshold action must match positive_action")
+        elif any(t is not None for t in thresholds):
+            raise ValueError("thresholds must be null when positive_action is null")
+
         return cls(
             split_at=_finite_float(data["split_at"], "split_at"),
             actions=actions,
-            key_group=str(data["key_group"]),
+            key_group=key_group,
             feature_groups=tuple(dict.fromkeys(raw_groups)),
             learner=LearnerConfig.from_dict(data["learner"]),
             overall=OverallConfig.from_dict(data["overall"]),
             key=KeyConfig.from_dict(data["key"]),
             positive_action=positive_action,
-            min_precision=_finite_float(data["min_precision"], "min_precision"),
-            min_recall=_finite_float(data["min_recall"], "min_recall"),
-            min_log_loss_reduction=_finite_float(
+            min_precision=_unit_float(data["min_precision"], "min_precision"),
+            min_recall=_unit_float(data["min_recall"], "min_recall"),
+            min_log_loss_reduction=_unit_float(
                 data["min_log_loss_reduction"], "min_log_loss_reduction"
             ),
-            tune_threshold=(
-                TunedThreshold.from_dict(data["tune_threshold"])
-                if data.get("tune_threshold") is not None
-                else None
-            ),
-            overall_tune_threshold=(
-                TunedThreshold.from_dict(data["overall_tune_threshold"])
-                if data.get("overall_tune_threshold") is not None
-                else None
-            ),
-            key_tune_threshold=(
-                TunedThreshold.from_dict(data["key_tune_threshold"])
-                if data.get("key_tune_threshold") is not None
-                else None
-            ),
+            tune_threshold=tune_thr,
+            overall_tune_threshold=overall_thr,
+            key_tune_threshold=key_thr,
         )
 
     def to_json(self) -> str:
@@ -841,7 +867,10 @@ def evaluate(
 ) -> BarReport:
     """Evaluate frozen ``settings`` once on ``examples`` (never tunes or chooses settings).
 
-    Refuses ``examples`` whose feature-group set does not match ``settings.feature_groups``.
+    Enforces strict equality between the feature groups present in ``examples`` and
+    ``settings.feature_groups``: ``evaluate`` receives the full stream (pre-split warmup plus
+    post-split test), so strict equality prevents scoring an ablated dataset with full-model
+    settings (or full examples with ablated settings) by mistake.
     """
     if not examples:
         raise ValueError("examples must not be empty")
@@ -992,12 +1021,16 @@ def tune_and_evaluate(
     if not pre_split:
         raise ValueError("no examples arrive before split_at")
 
+    resolved_groups: Sequence[str] | None = feature_groups
+    if resolved_groups is None:
+        resolved_groups = tuple(sorted({g for ex in examples for g in ex.groups}))
+
     settings = tune(
         pre_split,
         actions,
         key_group=key_group,
         split_at=split_at,
-        feature_groups=feature_groups,
+        feature_groups=resolved_groups,
         grid=grid,
         overall_grid=overall_grid,
         key_grid=key_grid,
@@ -1319,6 +1352,13 @@ def _finite_float(value: Any, name: str) -> float:
     out = float(value)
     if not math.isfinite(out):
         raise ValueError(f"{name} must be finite")
+    return out
+
+
+def _unit_float(value: Any, name: str) -> float:
+    out = _finite_float(value, name)
+    if not (0.0 <= out <= 1.0):
+        raise ValueError(f"{name} must lie between 0 and 1")
     return out
 
 

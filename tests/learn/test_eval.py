@@ -746,3 +746,123 @@ def test_slice_report_groups_by_entity_function() -> None:
         assert sl.model_pr_auc > sl.baseline_pr_auc
         assert sl.model_threshold is not None
         assert sl.baseline_threshold is not None
+
+
+def test_tune_and_evaluate_allows_late_appearing_group_when_feature_groups_is_none() -> None:
+    """Regression test: a group first appearing after split_at must not raise."""
+    stream = make_multi_cue_binary_stream(weeks=12, per_week=20, seed=55)
+    t_min = min(ex.arrived for ex in stream)
+    t_max = max(ex.arrived for ex in stream)
+    split_at = t_min + 0.30 * (t_max - t_min)
+
+    # Drop "slot" from pre-split examples so "slot" first appears after split_at.
+    late_group_stream = [
+        Example(
+            entity=ex.entity,
+            groups=(
+                {g: v for g, v in ex.groups.items() if g != "slot"}
+                if ex.arrived < split_at
+                else ex.groups
+            ),
+            arrived=ex.arrived,
+            outcome=ex.outcome,
+            known_at=ex.known_at,
+            exposure=ex.exposure,
+        )
+        for ex in stream
+    ]
+    small_grid = (LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),)
+    small_ov = (OverallConfig(half_life=30.0 * DAY),)
+    small_key = (KeyConfig(half_life=30.0 * DAY, key_prior=2.0),)
+
+    rep_none = tune_and_evaluate(
+        late_group_stream,
+        ("quiet", "act"),
+        key_group="key",
+        feature_groups=None,
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+        positive_action="act",
+        bootstrap_resamples=100,
+        seed=55,
+    )
+    rep_explicit = tune_and_evaluate(
+        late_group_stream,
+        ("quiet", "act"),
+        key_group="key",
+        feature_groups=("flag", "key", "slot", "topic"),
+        grid=small_grid,
+        overall_grid=small_ov,
+        key_grid=small_key,
+        positive_action="act",
+        bootstrap_resamples=100,
+        seed=55,
+    )
+    assert rep_none == rep_explicit
+    assert len(rep_none.model.scored) > 0
+
+
+def test_settings_from_dict_rejects_invalid_fields() -> None:
+    import copy
+
+    stream = make_multi_cue_binary_stream(weeks=12, per_week=20, seed=31)
+    t_min = min(ex.arrived for ex in stream)
+    t_max = max(ex.arrived for ex in stream)
+    split_at = t_min + 0.30 * (t_max - t_min)
+    pre_split = [ex for ex in stream if ex.arrived < split_at]
+    base = tune(
+        pre_split,
+        ("quiet", "act"),
+        key_group="key",
+        split_at=split_at,
+        grid=(LearnerConfig(half_life=30.0 * DAY, group_prior=2.0, temperature=1.0),),
+        overall_grid=(OverallConfig(half_life=30.0 * DAY),),
+        key_grid=(KeyConfig(half_life=30.0 * DAY, key_prior=2.0),),
+        positive_action="act",
+    ).to_dict()
+
+    # Empty feature_groups refused.
+    bad = copy.deepcopy(base)
+    bad["feature_groups"] = []
+    with pytest.raises(ValueError, match="feature_groups"):
+        Settings.from_dict(bad)
+
+    # Empty key_group refused.
+    bad = copy.deepcopy(base)
+    bad["key_group"] = ""
+    with pytest.raises(ValueError, match="key_group"):
+        Settings.from_dict(bad)
+
+    # Missing threshold when positive_action is set refused.
+    bad = copy.deepcopy(base)
+    bad["key_tune_threshold"] = None
+    with pytest.raises(ValueError, match="tuned thresholds"):
+        Settings.from_dict(bad)
+
+    # Threshold action mismatching positive_action refused.
+    bad = copy.deepcopy(base)
+    bad["tune_threshold"]["action"] = "quiet"
+    with pytest.raises(ValueError, match="threshold action"):
+        Settings.from_dict(bad)
+
+    # min_* outside [0, 1] refused.
+    for field in ("min_precision", "min_recall", "min_log_loss_reduction"):
+        bad = copy.deepcopy(base)
+        bad[field] = 1.5
+        with pytest.raises(ValueError, match=field):
+            Settings.from_dict(bad)
+        bad[field] = -0.1
+        with pytest.raises(ValueError, match=field):
+            Settings.from_dict(bad)
+
+    # Non-null thresholds when positive_action is None refused.
+    bad = copy.deepcopy(base)
+    bad["positive_action"] = None
+    with pytest.raises(ValueError, match="positive_action is null"):
+        Settings.from_dict(bad)
+
+    # key_group outside feature_groups IS allowed (needed for ablation dropping primary key group).
+    ok_ablation = copy.deepcopy(base)
+    ok_ablation["feature_groups"] = ["topic", "flag", "slot"]
+    assert Settings.from_dict(ok_ablation).key_group == "key"
