@@ -1,8 +1,8 @@
 # Decision: stand-up digest
 
-**Version:** 0.7 (what D15 calls serious)
-**Date:** 2026-12-28
-**Changes:** v0.7: D15 says what "serious" means. v0.6: D11 is the owner's. v0.5: D14 to D16. v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
+**Version:** 0.8 (what a mark does)
+**Date:** 2026-12-29
+**Changes:** v0.8: D17 and D18. v0.7: D15 says what "serious" means. v0.6: D11 is the owner's. v0.5: D14 to D16. v0.4: the first page with GitHub on it was accepted, so D12 is the owner's; D13. v0.3: the owner's verdict on the first page, D10 to D12. v0.2: answers to Q1-Q5, D7 to D9, new Q6. v0.1: first draft, from a prototype on one day of real data.
 
 ## Use case
 The owner runs many coding agents. They will hold a stand-up of their own (agents only; part of the
@@ -33,6 +33,8 @@ answers three questions:
 | D14 | **Pending work stays on the pages until something settles it**, and is never dropped without a word. | Proposed, 2026-12-28 |
 | D15 | **The page also names what needs attention on GitHub:** failing checks on the main branch, secret alerts, and serious Dependabot and code scanning alerts. Serious means critical or high; for code scanning that is the security level, or "error" where a tool gives no level. Not issues yet, and not discussions. | Owner, 2026-12-28 |
 | D16 | **The first agent is a small one of ypka's own**, on a local Ollama model that Claude picks. | Owner, 2026-12-28 |
+| D17 | **A mark on pending work acts on it.** `ok` or `wrong` ends it, `follow-up` keeps it until the next mark. An item without a mark is carried over as before (D14). | Proposed, 2026-12-29 (D9) |
+| D18 | **Something missed is counted, not described**, since words would be text that outlives the page (Q4). | Proposed, 2026-12-29 (Q4) |
 
 **The first real page (2026-12-28).** The owner found it good, and enough for a local agent to work from. The first page with GitHub's facts, later that day, was correct and complete.
 

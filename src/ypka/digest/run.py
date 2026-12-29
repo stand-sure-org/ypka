@@ -11,7 +11,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
-from ypka.digest import attention, briefs, carry, items, notes
+from ypka.digest import attention, briefs, carry, items, marks, notes
 from ypka.digest.facts import Facts, GitHubFacts
 from ypka.digest.group import Group, gaps, group
 from ypka.digest.model import Model
@@ -57,7 +57,13 @@ def make(
     if len(noted.failed) == len(groups):
         raise NothingRead("the writer gave no usable reply, so no page was written")
     pages = directory / "pages"
-    loaded, unread = carry.load(pages)
+    marked = marks.latest(directory)
+    loaded, unread = carry.load(pages, marked)
+    lost, all_lost = carry.lost(pages, marked, loaded)
+    if lost:
+        unread.append(f"{lost} thing(s) you asked to follow up are on no page that can be read.")
+    if marked is None:
+        unread.append("Your marks could not be read, so what you marked may be on this page again.")
     earlier, quiet = carry.split_quiet(loaded, now.astimezone(tz))
     merged = items.merge(noted.notes, writer)
     carry.join(merged.items, earlier, writer)
@@ -109,7 +115,9 @@ def make(
         briefs=written,
     )
     path = pages / f"{digest.made:%Y-%m-%d-%H%M%S}.html"
-    _write({path: render(digest, tz), path.with_suffix(".json"): _record(digest)})
+    _write(
+        {path: render(digest, tz), path.with_suffix(".json"): _record(digest, path.stem, all_lost)}
+    )
     held = {i for g in noted.failed for i in g.event_ids}
     used = [e.id for e in events if e.id not in held]
     store.delete(used)
@@ -134,11 +142,13 @@ def _problems(failed: Sequence[Group], merged: items.Merged, unsettled: int) -> 
     return out
 
 
-def _record(d: Digest) -> str:
-    """The items as data, for the review pass (S4). No captured line is in it."""
+def _record(d: Digest, page: str, lost: Sequence[str]) -> str:
+    """The items as data, for the review pass and for agents. No captured line is in it."""
     rows: list[dict[str, Any]] = [
         {
             "id": number,
+            "key": i.key or f"{page}/{number}",
+            "follow_up": i.follow_up,
             "project": i.project,
             "kind": i.kind,
             "hour": i.hour,
@@ -170,6 +180,7 @@ def _record(d: Digest) -> str:
         "end_ms": d.end_ms,
         "problems": list(d.problems),
         "gaps": d.gaps,
+        "lost_follow_ups": list(lost),
         "gone_quiet": [i.text for i in d.quiet],
         "attention": attention.record(d.attention),
         "items": rows,

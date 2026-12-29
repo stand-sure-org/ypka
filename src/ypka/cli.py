@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import os
 import sys
 import time
+import webbrowser
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
@@ -31,6 +33,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("collect", help="save the memos SeeSaw has waiting for ypka")
     commands.add_parser("page", help="write a page from what is saved")
     commands.add_parser("status", help="what is saved for the next page")
+    commands.add_parser("review", help="mark the pages' items in the browser, until ctrl-c")
     commands.add_parser("serve", help="let a local agent read the pages, over MCP on stdin")
     args = parser.parse_args(argv)
     directory = default_dir()
@@ -38,6 +41,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _status(directory)
     if args.command == "serve":
         return _serve(directory)
+    if args.command == "review":
+        return _review(directory)
     try:
         with locked(directory):
             return _run(directory, collect=args.command != "page", page=args.command != "collect")
@@ -129,6 +134,19 @@ def _serve(directory: Path) -> int:
     from ypka.digest.serve import build
 
     build(directory).run("stdio")
+    return 0
+
+
+def _review(directory: Path) -> int:
+    """Without the lock: a page can be written meanwhile."""
+    from ypka.digest.review import Review
+
+    with Review(directory) as server:
+        print(f"review at {server.origin}, until ctrl-c", flush=True)
+        if not webbrowser.open(server.link):
+            print(f"open this link; it works once: {server.link}", flush=True)
+        with contextlib.suppress(KeyboardInterrupt):
+            server.serve_forever()
     return 0
 
 
