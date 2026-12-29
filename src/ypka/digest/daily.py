@@ -27,6 +27,8 @@ TIMEOUT_S = {"collect": 600.0, "page": 3600.0}
 REPORT_AT = 2
 """Failures in a row before the owner is told: the next hour often mends a single one, and
 nothing is lost meanwhile."""
+REMIND_EVERY = 24
+"""And again after this many more, about a day of them: memos are being lost by then."""
 SAID = {
     "collect": "Two runs in a row could not save SeeSaw's memos. SeeSaw keeps them 24 hours.",
     "page": "Two runs in a row did not finish today's page. What was saved is kept 48 hours.",
@@ -65,7 +67,7 @@ def tick(
         streak.unlink(missing_ok=True)
         return 0
     count = _count(streak) + 1
-    if count == REPORT_AT and not notify(SAID[failed]):
+    if count % REMIND_EVERY == REPORT_AT and not notify(SAID[failed]):
         print("the owner could not be told; the next failure tries again", flush=True)
         count -= 1
     private_dir(directory)

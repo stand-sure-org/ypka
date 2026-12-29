@@ -221,7 +221,7 @@ defer, delegate or drop, notifications, and comparing the digest with the agents
   of the day before. An hour that passes in sleep is made up for on waking.
 - So captured text is in the saved events for up to a day, instead of only in SeeSaw. The limit of 48 hours stays.
 - A page made by hand after 07:00 is that day's page. One that fails is tried again the next hour.
-- **Two failures in a row are reported** in a macOS notification, once, until a run succeeds. Its words are fixed. A single
+- **Two failures in a row are reported** in a macOS notification, and then once in 24 failures until a run succeeds. Its words are fixed. A single
   failure is only in the log, since the next hour mends it and nothing is lost meanwhile.
 - `daily` holds no secrets. It starts each half through the owner's secret tool, so it also notices when that tool fails,
   and it ends a half that hangs. Another run in progress is not a failure.

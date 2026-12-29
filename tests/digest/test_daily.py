@@ -116,6 +116,14 @@ def test_the_owner_is_told_once_for_failures_in_a_row(mac):
     assert mac.told == [daily.SAID["page"], daily.SAID["collect"]]
 
 
+def test_a_failure_that_lasts_for_days_is_told_once_a_day(mac):
+    mac.codes["collect"] = 1
+    for day in (2, 3, 4):
+        for hour in range(24):
+            mac.hour(at(hour, day=day))
+    assert len(mac.told) == 3
+
+
 def test_a_notification_that_fails_is_tried_again(mac):
     mac.codes["collect"], mac.can_tell = 1, False
     for hour in range(3):
