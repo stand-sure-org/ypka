@@ -112,3 +112,28 @@ def test_drafts_and_mail_without_an_id_are_left_out(index: FakeIndex) -> None:
     index.add(11, DAY, draft=True)
     index.add(0, DAY)
     assert read(index.path, [LISTED]) == []
+
+
+def test_an_unlabelled_copy_of_the_owners_mail_is_not_received_mail(index: FakeIndex) -> None:
+    """Mail.app can leave one in all mail, already read, under another id than the sent one."""
+    index.add(11, DAY, sent=True, sender="Me@example.invalid")
+    index.add(12, DAY, sender="me@example.invalid", read=1)
+    index.add(13, DAY, sender="friend@example.invalid")
+    assert [(m.message_id, m.sent) for m in read(index.path, [LISTED])] == [(11, True), (13, False)]
+
+
+def test_mail_from_the_owners_other_account_is_not_received_mail(index: FakeIndex) -> None:
+    """The arriving copy can be in the index before the sent one."""
+    index.add(11, DAY, account=OTHER, sent=True, sender="me@other.invalid")
+    index.add(12, DAY, inbox=True, sender="me@other.invalid")
+    assert [m.message_id for m in read(index.path, [LISTED, OTHER])] == [11]
+    assert [m.message_id for m in read(index.path, [LISTED])] == [12]
+
+
+def test_an_address_the_owner_hardly_sends_from_is_not_theirs(index: FakeIndex) -> None:
+    """Such as someone else's mail that was filed as sent."""
+    for n in range(200):
+        index.add(100 + n, DAY, sent=True, sender="me@example.invalid")
+    index.add(11, DAY, sent=True, sender="friend@example.invalid")
+    index.add(12, DAY, sender="friend@example.invalid")
+    assert 12 in {m.message_id for m in read(index.path, [LISTED])}

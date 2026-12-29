@@ -1,8 +1,8 @@
 # Spec: email triage and the shared learner
 
-**Version:** 0.4
+**Version:** 0.4.1
 **Date:** 2026-12-29
-**Changes:** v0.4: the recorder (FR-025 to FR-027) and the live checkpoint with its stop rule (NFR-011 to NFR-013), before any live label was scored. v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
+**Changes:** v0.4.1: FR-028, the owner's own mail that is not marked as sent, before any live label was scored. v0.4: the recorder (FR-025 to FR-027) and the live checkpoint with its stop rule (NFR-011 to NFR-013), before any live label was scored. v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
 
 ## Reading mail
 
@@ -25,6 +25,7 @@
 | FR-025 | The recorder looks every 5 minutes at the last 60 days of mail. It saves a change once, with the look before it and the look that saw it, since it happened in between. | FR-005 |
 | FR-026 | A message's features are saved, keyed, at the first look and never again: trashed mail can vanish from the index, and with it what the learner would need. | FR-010, NFR-006 |
 | FR-027 | A message that vanished keeps the marks it had. "Vanished" is not called "trashed" unless it was seen in the trash. | FR-005 |
+| FR-028 | Mail from an address the owner sends from is never received mail, marked as sent or not. Mail.app can keep an unmarked copy of the owner's mail, already read, and mail between two listed accounts can arrive before its sent copy is indexed. An address counts as the owner's from 1% of the sent mail. | FR-004, NFR-011 |
 
 ## Features
 
