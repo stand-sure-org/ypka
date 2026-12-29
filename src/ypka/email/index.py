@@ -24,9 +24,12 @@ NEEDED = {
     "message_references": {"message", "reference"},
     "messages": {
         "ROWID", "message_id", "mailbox", "sender", "subject", "date_received", "flags",
-        "deleted", "conversation_id", "list_id_hash", "unsubscribe_type",
+        "read", "flagged", "deleted", "conversation_id", "list_id_hash", "unsubscribe_type",
     },
 }  # fmt: skip
+
+
+ASIDE = {"[gmail]/trash": "trash", "[gmail]/bin": "trash", "[gmail]/spam": "spam"}
 
 
 class IndexChanged(Exception):
@@ -52,6 +55,10 @@ class Message:
     inbox: bool
     """Later fact: it is in the inbox now. Never a feature (FR-011)."""
     answered: bool
+    """Later fact, as above."""
+    read: bool = False
+    """Later fact, as above."""
+    flagged: bool = False
     """Later fact, as above."""
 
 
@@ -81,6 +88,47 @@ def read(path: Path, accounts: Sequence[str]) -> list[Message]:
             db.close()
 
 
+def set_aside(path: Path, accounts: Sequence[str]) -> dict[int, str]:
+    """The listed accounts' messages in the trash or in spam: id to ``trash`` or ``spam``. Mail.app
+    does not keep every trashed message, so one may be in neither place."""
+    if not accounts:
+        return {}
+    db = None
+    try:
+        db = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
+        db.execute("BEGIN")
+        _check(db)
+        kinds = {
+            row: kind
+            for row, url in db.execute("SELECT ROWID, url FROM mailboxes")
+            if (kind := ASIDE.get(_place(url, accounts) or ""))
+        }
+        labelled = {
+            message: kinds[mailbox]
+            for message, mailbox in db.execute("SELECT message_id, mailbox_id FROM labels")
+            if mailbox in kinds
+        }
+        rows = db.execute("SELECT ROWID, message_id, mailbox FROM messages WHERE deleted = 0")
+        return {
+            mid: kind
+            for row, mid, mailbox in rows
+            if (kind := kinds.get(mailbox) or labelled.get(row))
+        }
+    except sqlite3.Error as exc:
+        raise IndexChanged(f"Mail.app's index cannot be read ({type(exc).__name__})") from None
+    finally:
+        if db is not None:
+            db.close()
+
+
+def _place(url: str, accounts: Sequence[str]) -> str | None:
+    """A mailbox's whole path, for a listed account: a folder of the owner's may be "Old/Inbox"."""
+    parts = urlsplit(url)
+    if parts.scheme != "imap" or parts.netloc not in accounts:
+        return None
+    return unquote(parts.path).strip("/").casefold().replace("[google mail]", "[gmail]")
+
+
 def _check(db: sqlite3.Connection) -> None:
     for table, columns in NEEDED.items():
         found = {row[0] for row in db.execute("SELECT name FROM pragma_table_info(?)", (table,))}
@@ -94,17 +142,17 @@ def _read(db: sqlite3.Connection, accounts: Sequence[str]) -> list[Message]:
     sent: dict[int, str] = {}
     left_out: set[int] = set()
     for row, url in db.execute("SELECT ROWID, url FROM mailboxes"):
-        parts = urlsplit(url)
-        if parts.scheme != "imap" or parts.netloc not in accounts:
+        place = _place(url, accounts)
+        if place is None:
             continue
-        # The whole path: a folder of the owner's own may be called "Old/Inbox".
-        match unquote(parts.path).strip("/").casefold().replace("[google mail]", "[gmail]"):
+        account = urlsplit(url).netloc
+        match place:
             case "[gmail]/all mail":
-                all_mail[row] = parts.netloc
+                all_mail[row] = account
             case "inbox":
-                inbox[row] = parts.netloc
+                inbox[row] = account
             case "[gmail]/sent mail":
-                sent[row] = parts.netloc
+                sent[row] = account
             case "[gmail]/drafts" | "[gmail]/spam" | "[gmail]/trash" | "[gmail]/bin":
                 left_out.add(row)
     # Only Gmail's layout is known: all mail in one mailbox, and labels for the rest.
@@ -121,7 +169,7 @@ def _read(db: sqlite3.Connection, accounts: Sequence[str]) -> list[Message]:
     marks = ", ".join("?" * len(all_mail))
     rows = db.execute(  # only the number of marks varies
         "SELECT m.ROWID, m.message_id, m.mailbox, m.date_received, a.address, s.subject,"  # noqa: S608
-        " m.conversation_id, m.list_id_hash, m.unsubscribe_type, m.flags"
+        " m.conversation_id, m.list_id_hash, m.unsubscribe_type, m.flags, m.read, m.flagged"
         " FROM messages m LEFT JOIN addresses a ON a.ROWID = m.sender"
         " LEFT JOIN subjects s ON s.ROWID = m.subject"
         " WHERE m.deleted = 0 AND m.date_received > 0 AND m.message_id != 0"
@@ -130,7 +178,7 @@ def _read(db: sqlite3.Connection, accounts: Sequence[str]) -> list[Message]:
         tuple(all_mail),
     )
     found: dict[int, Message] = {}
-    for row, mid, box, at, sender, subject, thread, in_list, unsubscribe, flags in rows:
+    for row, mid, box, at, sender, subject, thread, in_list, unsubscribe, flags, *seen in rows:
         if row in skip:
             continue
         copy = Message(
@@ -146,6 +194,8 @@ def _read(db: sqlite3.Connection, accounts: Sequence[str]) -> list[Message]:
             refs=frozenset(refs.get(row, ())),
             inbox=row in in_inbox,
             answered=bool(flags & ANSWERED),
+            read=bool(seen[0]),
+            flagged=bool(seen[1]),
         )
         first = found.get(mid)
         found[mid] = copy if first is None else _merged(first, copy)
@@ -162,6 +212,8 @@ def _merged(first: Message, copy: Message) -> Message:
         refs=first.refs | copy.refs,
         inbox=first.inbox or copy.inbox,
         answered=first.answered or copy.answered,
+        read=first.read or copy.read,
+        flagged=first.flagged or copy.flagged,
     )
 
 

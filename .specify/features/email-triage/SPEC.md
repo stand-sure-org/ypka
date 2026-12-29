@@ -1,8 +1,8 @@
 # Spec: email triage and the shared learner
 
-**Version:** 0.3
+**Version:** 0.4
 **Date:** 2026-12-29
-**Changes:** v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
+**Changes:** v0.4: the recorder (FR-025 to FR-027) and the live checkpoint with its stop rule (NFR-011 to NFR-013), before any live label was scored. v0.3: how the history run is done and how each bar is computed, fixed before any run (FR-023, FR-024, "How the bar is computed"; Round 5 review). v0.2: FR-020 scales only the feature evidence by temperature, not the overall rate, and excludes the trailing horizon window when scoring the tuning split (Round 4 review). v0.1: first version, from DECISION 0.1.
 
 ## Reading mail
 
@@ -22,6 +22,9 @@
 | FR-007 | Derive one class per message at a fixed horizon: replied is `do`; else flagged is `defer`; else trashed is `drop`; else left the inbox after being read is `archive`. | D3 |
 | FR-008 | A message with none of these is unlabeled, not `defer`. One that left the inbox unread is unlabeled too: a filter may have moved it. | D3 |
 | FR-009 | Tag a change that hit many messages in the same snapshot as bulk, and report results with and without them. | FR-005 |
+| FR-025 | The recorder looks every 5 minutes at the last 60 days of mail. It saves a change once, with the look before it and the look that saw it, since it happened in between. | FR-005 |
+| FR-026 | A message's features are saved, keyed, at the first look and never again: trashed mail can vanish from the index, and with it what the learner would need. | FR-010, NFR-006 |
+| FR-027 | A message that vanished keeps the marks it had. "Vanished" is not called "trashed" unless it was seen in the trash. | FR-005 |
 
 ## Features
 
@@ -86,6 +89,18 @@ Measured on the last 70% of the time span, all listed accounts together; each is
 
 If NFR-001 fails, try one other learner behind the same interface, once, and report it as a second attempt on the same data. If that fails too, stop and report.
 Accuracy is not used: always saying "no reply" would score well.
+
+## The live checkpoint (set 2026-12-29, before any live label was scored)
+The history run showed that the learner beat a sender table over years, not that it does so today. This settles that, once.
+
+| ID | Requirement | Source |
+|---|---|---|
+| NFR-011 | **Question:** will the owner open this message within 7 days of its arrival? "Opened" is known at the look that first saw it read; "not opened" 7 days after arrival. A message already read at its first look is left out. Replies are reported beside it, but are too rare to decide on. | D3, D9 |
+| NFR-012 | **When and how:** once, by the rules of NFR-001 and "How the bar is computed", as soon as there are 12 weeks of looks and the scored 70% has 100 messages of each outcome. Counting labels is allowed before; scoring them is not. Reported with and without changes that 10 or more messages made in the same look (FR-009). | D9 |
+| NFR-013 | **Stop rule:** if NFR-001 fails on live labels, or the labels are not there after 26 weeks, the recorder is removed and email learning ends with a report. No second learner is tried on them. If it passes, suggestions still need NFR-002 on the same labels, and the owner's agreement. | D9, D1 |
+
+What "opened" means in each client, and whether tools or other devices set it, is measured in E5. If a client's opening cannot be told from
+a tool's, NFR-011 is decided anew before anything is scored.
 
 ## Privacy
 
