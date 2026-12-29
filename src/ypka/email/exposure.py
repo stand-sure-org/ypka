@@ -17,6 +17,7 @@ from itertools import pairwise
 from typing import Literal
 from urllib.parse import urlsplit
 
+from ypka.email.index import OWN
 from ypka.email.index import Message as Stored
 
 type Client = Literal["gmail web", "proton web", "proton app", "mail app"]
@@ -57,8 +58,8 @@ class Message:
     key: str
     """Opaque (NFR-006), as is ``thread``."""
     thread: str
-    address: str = field(repr=False)
-    """Its account's, which a client shows in the title; empty if not known."""
+    addresses: frozenset[str] = field(repr=False)
+    """Its account's: a client shows one of them in the title. None if not known."""
     subject: str = field(repr=False)
     arrived: float
 
@@ -147,7 +148,7 @@ def received(mail: Iterable[Stored]) -> list[Message]:
         Message(
             str(m.message_id),
             f"thread {m.thread}" if m.thread > 0 else f"message {m.message_id}",  # in none
-            own.get(m.account, ""),
+            own.get(m.account, frozenset()),
             m.subject,
             m.at,
         )
@@ -156,22 +157,32 @@ def received(mail: Iterable[Stored]) -> list[Message]:
     ]
 
 
-def _own_addresses(mail: Iterable[Stored]) -> dict[str, str]:
-    """By account, the address most of its sent mail is from, since the index names an account by
-    an id only. One sent under another name, or copied from another account, must not lend it a
-    second address: then a title could name the wrong message. No clear one, or one that two
-    accounts claim, is none: messages are missed, and that shows as ``other_account``."""
+def _own_addresses(mail: Iterable[Stored]) -> dict[str, frozenset[str]]:
+    """By account, the addresses it sends from, since the index names an account by an id only.
+    Gmail's title has the login's address, which need not be the one most mail is sent from. A rare
+    one is left out: it may be a stray copy. One that two accounts have belongs to the one that
+    sends most of its mail from it, or else to neither: then messages are missed, which shows as
+    ``other_account``, and none is taken for another."""
     senders: dict[str, Counter[str]] = defaultdict(Counter)
     for m in mail:
         if m.sent and m.sender:
             senders[m.account][even(m.sender)] += 1
-    own = {}
-    for account, tally in senders.items():
-        address, n = tally.most_common(1)[0]
-        if n * 2 > tally.total():
-            own[account] = address
-    claims = Counter(own.values())
-    return {account: address for account, address in own.items() if claims[address] == 1}
+    has = {
+        account: {a for a, n in tally.items() if n >= OWN * tally.total()}
+        for account, tally in senders.items()
+    }
+    most = {
+        account: {a for a, n in tally.items() if n * 2 > tally.total()}
+        for account, tally in senders.items()
+    }
+    claims = Counter(a for addresses in has.values() for a in addresses)
+    firm = Counter(a for addresses in most.values() for a in addresses)
+    return {
+        account: frozenset(
+            a for a in has[account] if claims[a] == 1 or (a in most[account] and firm[a] == 1)
+        )
+        for account in senders
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +196,7 @@ def _index(messages: Iterable[Message]) -> _Index:
     addresses: set[str] = set()
     for message in messages:
         by_subject[plain(message.subject)].append(message)
-        addresses.add(even(message.address))
+        addresses.update(map(even, message.addresses))
     return _Index(by_subject, frozenset(addresses))
 
 
@@ -209,7 +220,8 @@ def _find(
     fits = [
         m
         for m in index.by_subject.get(subject, ())
-        if m.arrived < math.floor(seen.at) + 1 and (address is None or address == even(m.address))
+        if m.arrived < math.floor(seen.at) + 1
+        and (address is None or address in map(even, m.addresses))
     ]
     if not fits:
         return "unmatched"

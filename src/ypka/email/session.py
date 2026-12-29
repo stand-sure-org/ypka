@@ -136,7 +136,7 @@ def check(mail: Iterable[index.Message], names: Iterable[str] | None = None) -> 
     messages = [got[0] for got in found.values()]
     if len({m.thread for m in messages}) < len(messages):
         raise Refused("some test messages are in one thread")
-    if any(not m.address for m in messages):
+    if any(not m.addresses for m in messages):
         raise Refused("the address of the account they were sent to is not known")
     return {name: got[0].key for name, got in found.items()}
 
