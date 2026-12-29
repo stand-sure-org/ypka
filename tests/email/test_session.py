@@ -8,7 +8,7 @@ from itertools import pairwise
 
 import pytest
 
-from tests.email.fakes import LISTED, FakeIndex
+from tests.email.fakes import LISTED, OTHER, FakeIndex
 from ypka.email import session
 from ypka.email.exposure import Message, Sighting
 from ypka.email.index import Message as Stored
@@ -138,11 +138,51 @@ def test_the_owner_goes_back_to_the_list_well_before_the_next_opening(tmp_path):
     assert all(n - b >= 4 for b, n in zip(backs, opens[1:], strict=False))
 
 
+@pytest.mark.parametrize("kind", ["openings", "actions"])
+def test_what_the_owner_does_while_the_voice_still_speaks_counts(tmp_path, kind):
+    mac = Mac()
+    path = go(tmp_path, mac, kind)
+    spoken = [at for at, text in mac.said if text in (*OPENED, *ACTIONS["gmail web"])]
+    did = [x["at"] for x in lines(path) if x["what"] == "did"]
+    assert all(d <= s for d, s in zip(did, spoken, strict=True))
+
+
+def test_the_last_opening_ends_when_the_owner_is_done_and_not_with_the_watch(tmp_path):
+    mac = Mac()
+    path = go(tmp_path, mac)
+    done = next(at for at, text in mac.said if text == session.DONE)
+    assert session.span(path)[1] <= done
+    assert mac.now - done >= session.WATCH_S
+
+
+def test_openings_tell_how_late_the_index_shows_them_as_read(tmp_path):
+    def react(mac, text):
+        if text in OPENED[1:]:
+            mac.facts[KEYS[text]] = frozenset({"there", "inbox", "read"})
+
+    mac = Mac(react)
+    mac.facts[KEYS["open one"]] = frozenset({"there", "inbox", "read"})  # read before the session
+    out = result(go(tmp_path, mac), [], [])
+    assert out["read"]["unread_before"] == 19
+    assert out["read"]["shown"] == 19
+    assert 0 <= out["read"]["median_s"] <= out["read"]["longest_s"] <= 5
+
+
 def test_the_log_is_the_owners_alone_and_a_finished_one_is_never_replaced(tmp_path):
     path = go(tmp_path, Mac())
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     with pytest.raises(Refused):
         go(tmp_path, Mac())
+
+
+def test_a_session_is_held_once_the_owner_is_done_even_if_its_log_is_cut(tmp_path):
+    path = go(tmp_path, Mac())
+    whole = path.read_text().splitlines()
+    cut = next(n for n, line in enumerate(whole) if '"done"' in line)
+    path.write_text("\n".join([*whole[: cut + 1], '{"what": "cha']))
+    with pytest.raises(Refused):
+        go(tmp_path, Mac())
+    assert result(path, [], [])["opened"] == 20
 
 
 def test_an_interrupted_session_can_be_done_again(tmp_path):
@@ -289,3 +329,21 @@ def test_an_error_names_its_type_and_not_its_words(monkeypatch, capsys):
     monkeypatch.setattr(session, "_main", fail)
     assert session.main(["check"]) == 1
     assert "Zebulon" not in "".join(capsys.readouterr())
+
+
+def test_mail_from_one_listed_account_to_the_other_is_found_where_it_arrived(tmp_path):
+    fake = FakeIndex(tmp_path / "Envelope Index")
+    fake.add(900, 5, sent=True, sender=ME, account=OTHER)
+    for number, subject in enumerate(WORDS.values(), 1):
+        fake.add(number, 10, subject=subject, sent=True)
+        fake.add(number, 10, subject=subject, account=OTHER, inbox=True)
+    account, keys = session.receiving(fake.path, [LISTED, OTHER], list(OPENED))
+    assert account == OTHER
+    assert keys == {name: str(n) for n, name in enumerate(OPENED, 1)}
+
+
+def test_with_no_account_that_received_them_the_session_is_refused(tmp_path):
+    fake = FakeIndex(tmp_path / "Envelope Index")
+    fake.add(900, 5, sent=True, sender=ME, account=OTHER)
+    with pytest.raises(Refused):
+        session.receiving(fake.path, [LISTED, OTHER], list(OPENED))

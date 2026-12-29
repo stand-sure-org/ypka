@@ -19,8 +19,10 @@ import time
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
+from statistics import median
 from typing import Any, cast, get_args
 
 from ypka.digest.store import default_dir, private_dir
@@ -125,8 +127,8 @@ def check(mail: Iterable[index.Message], names: Iterable[str] | None = None) -> 
     absent = sum(not got for got in found.values())
     if absent:
         raise Refused(
-            f"{absent} of {len(found)} test messages are not there; one sent from a listed account "
-            "does not count, since it is the owner's own"
+            f"{absent} of {len(found)} test messages are not there; one sent from the account it "
+            "arrives in does not count"
         )
     if any(len(got) > 1 for got in found.values()):
         raise Refused("a test message is there more than once")
@@ -138,6 +140,21 @@ def check(mail: Iterable[index.Message], names: Iterable[str] | None = None) -> 
     return {name: got[0].key for name, got in found.items()}
 
 
+def receiving(
+    mail_index: Path, accounts: Sequence[str], names: Iterable[str]
+) -> tuple[str, dict[str, str]]:
+    """The one account that has the test messages, and their keys. Each is read alone: read
+    together, mail from one listed account to another is the owner's own (FR-004)."""
+    names = list(names)
+    why = Refused("no accounts are listed, so nothing is read")
+    for account in accounts:
+        try:
+            return account, check(index.read(mail_index, [account]), names)
+        except Refused as exc:
+            why = exc
+    raise why
+
+
 def run(
     path: Path,
     client: str,
@@ -145,13 +162,14 @@ def run(
     keys: Mapping[str, str],
     look: Look,
     *,
+    account: str = "",
     say: Callable[[str], None],
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Hold one session and log it. A finished one is never replaced: doing it again until it
     passes would prove nothing."""
-    if path.exists() and _lines(path)[-1:] and _lines(path)[-1].get("what") == "end":
+    if path.exists() and _held(_lines(path)):
         raise Refused("this session was held; doing it again is a decision to write down")
     path.unlink(missing_ok=True)
     failed = 0
@@ -184,25 +202,28 @@ def run(
                         note("change", message=key, fact=fact, on=fact in facts)
                 before = now
 
-        note("start", client=client, kind=kind)
+        note("start", client=client, kind=kind, account=account)
         before = looked() or {}
+        for key, facts in before.items():
+            if "read" in facts:
+                note("read before", message=key)
         say(f"Ready with {client}. Show the list of test messages. Starting in ten seconds.")
         wait(READY_S)
         if kind == "openings":
             for name in OPENED:
+                note("did", message=keys[name], name=name)  # first: the owner may be quick
                 say(name)
-                note("did", message=keys[name], name=name)
                 wait(OPEN_S)
                 say(BACK)
                 wait(BACK_S)
         else:
             for action in ACTIONS[client]:
-                say(action)
                 note("did", message=keys[f"{client} {action}"], name=action)
+                say(action)
                 wait(ACT_S)
+        note("done")
         say(DONE)
-        if kind == "actions":
-            wait(WATCH_S)
+        wait(WATCH_S)
         note("end", failed_looks=failed)
 
 
@@ -221,8 +242,9 @@ def delays(path: Path) -> dict[str, dict[str, int]]:
 
 
 def span(path: Path) -> tuple[float, float]:
+    """From the start until the owner was done; the watch after that is not part of it."""
     lines = _finished(path)
-    return lines[0]["at"], lines[-1]["at"]
+    return lines[0]["at"], next(x["at"] for x in lines if x["what"] == "done")
 
 
 def result(
@@ -234,7 +256,7 @@ def result(
     openings = [Opening(x["message"], x["at"]) for x in lines if x["what"] == "did"]
     mine = [s for s in sightings if client_of(s) == client]
     found = match(mine, messages)
-    judged = score(found.matches, openings, client, lines[-1]["at"])
+    judged = score(found.matches, openings, client, span(path)[1])
     return {
         "client": client,
         **asdict(judged),
@@ -245,6 +267,21 @@ def result(
         "unmatched": found.unmatched,
         "unread": found.unread,
         "titles": dict(templates(mine, client)),
+        "read": _read_marks(path),
+    }
+
+
+def _read_marks(path: Path) -> dict[str, int | None]:
+    """How many of the opened messages the index then showed as read, and how late."""
+    before = {x["message"] for x in _finished(path) if x["what"] == "read before"}
+    opened = [x for x in _finished(path) if x["what"] == "did" and x["message"] not in before]
+    table = delays(path)
+    late = [table[x["name"]]["read on"] for x in opened if "read on" in table[x["name"]]]
+    return {
+        "unread_before": len(opened),
+        "shown": len(late),
+        "median_s": round(median(late)) if late else None,
+        "longest_s": max(late, default=None),
     }
 
 
@@ -276,15 +313,21 @@ def _masked(text: str) -> list[str]:
 
 
 def _lines(path: Path) -> list[dict[str, Any]]:
-    try:
-        return [json.loads(line) for line in path.read_text().splitlines()]
-    except ValueError:  # cut off while writing
-        return []
+    lines = []
+    for line in path.read_text().splitlines():
+        with suppress(ValueError):  # the last one may be cut off
+            lines.append(json.loads(line))
+    return lines
+
+
+def _held(lines: Iterable[Mapping[str, Any]]) -> bool:
+    """The owner did all of it, whether or not the watch after it came to its end."""
+    return any(x["what"] == "done" for x in lines)
 
 
 def _finished(path: Path) -> list[dict[str, Any]]:
     lines = _lines(path) if path.exists() else []
-    if not lines or lines[-1]["what"] != "end":
+    if not _held(lines):
         raise Refused("this session was not held, or not to its end")
     return lines
 
@@ -332,20 +375,21 @@ def _main(args: Sequence[str]) -> object:
     home = default_dir().parent / "email"
     private_dir(home)
     listed = home / "accounts"
-    accounts = listed.read_text().split() if listed.exists() else []
+    accounts = sorted(set(listed.read_text().split())) if listed.exists() else []
     if not accounts:
         raise Refused("no accounts are listed, so nothing is read")
     mail_index = index.default_path()
     if args == ["check"]:
-        return {"test messages found": len(check(index.read(mail_index, accounts)))}
+        return {"test messages found": len(receiving(mail_index, accounts, subjects())[1])}
     match args:
         case ["openings" | "actions" as kind, client]:
             allowed = get_args(Client.__value__) if kind == "openings" else ACTIONS
             if client not in allowed:
                 raise Refused(f"{kind} knows these clients: {', '.join(allowed)}")
-            keys = check(index.read(mail_index, accounts), needed(kind, client))
+            account, keys = receiving(mail_index, accounts, needed(kind, client))
             path = _log(home, kind, client)
-            run(path, client, kind, keys, _look(mail_index, accounts), say=_say)
+            look = _look(mail_index, [account])
+            run(path, client, kind, keys, look, say=_say, account=account)
             return {"held": f"{kind}, {client}"}
         case ["score", client]:
             path = _log(home, "openings", client)
@@ -353,7 +397,8 @@ def _main(args: Sequence[str]) -> object:
             if time.time() < until + LAG_S:
                 raise Refused("its last events may not have arrived yet; wait two minutes")
             sightings = asyncio.run(_seen(since, until))
-            return result(path, sightings, received(index.read(mail_index, accounts)))
+            account = _finished(path)[0]["account"]
+            return result(path, sightings, received(index.read(mail_index, [account])))
         case ["delays", client]:
             return delays(_log(home, "actions", client))
     raise Refused("usage: session subjects|check|openings|actions|score|delays [client]")
