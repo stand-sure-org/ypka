@@ -44,6 +44,7 @@ from ypka.email.sightings import PASSWORD_ENV, Incomplete, read, schaumbett
 
 READY_S, OPEN_S, BACK_S, ACT_S = 10.0, 12.0, 5.0, 20.0
 LOOK_S = 3.0
+FIRST_TRIES = 5
 WATCH_S = 900.0
 """How long the index is watched once the owner is done: a change made elsewhere reaches Mail.app
 later."""
@@ -203,7 +204,14 @@ def run(
                 before = now
 
         note("start", client=client, kind=kind, account=account)
-        before = looked() or {}
+        for _ in range(FIRST_TRIES):  # what was read before the session must be known
+            first = looked()
+            if first is not None:
+                break
+            sleep(LOOK_S)
+        else:
+            raise IndexChanged("Mail.app's index cannot be read now")
+        before = first
         for key, facts in before.items():
             if "read" in facts:
                 note("read before", message=key)

@@ -195,6 +195,34 @@ def test_an_interrupted_session_can_be_done_again(tmp_path):
     assert lines(go(tmp_path, Mac()))[-1]["what"] == "end"
 
 
+def test_a_session_does_not_start_before_the_index_can_be_read(tmp_path):
+    mac = Mac()
+    good, calls = mac.look, []
+
+    def look():
+        calls.append(1)
+        if len(calls) < 3:
+            raise session.IndexChanged("busy")
+        return good()
+
+    mac.look = look
+    mac.facts[KEYS["open one"]] = frozenset({"there", "read"})
+    path = go(tmp_path, mac)
+    assert [x["what"] for x in lines(path)][:2] == ["start", "read before"]
+
+
+def test_an_index_that_cannot_be_read_at_all_stops_it_before_the_voice(tmp_path):
+    mac = Mac()
+
+    def look():
+        raise session.IndexChanged("gone")
+
+    mac.look = look
+    with pytest.raises(session.IndexChanged):
+        go(tmp_path, mac)
+    assert mac.said == []
+
+
 def test_a_look_that_fails_is_counted_and_does_not_end_the_session(tmp_path):
     mac = Mac()
     good, calls = mac.look, []
