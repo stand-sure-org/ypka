@@ -20,7 +20,7 @@ digest)
   ;;
 pace)
   root="$HOME/.local/share/ypka-pace"
-  kept="Its settings and records are still there; \`python -m ypka.pace forget\` deletes the records."
+  kept="Its settings and records are still there; \`uv run python -m ypka.pace forget\` deletes the records."
   ;;
 *) usage ;;
 esac

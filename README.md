@@ -59,7 +59,8 @@ uv run python -m ypka.pace forget               # delete all it has saved, but t
 ```
 
 It shows its nudges through [NudgeHound](https://github.com/stand-sure-org/nudgehound) if you have it, otherwise as
-macOS notifications. To have it run by itself: `deploy/app.sh pace install <commit>`, as for the digest.
+macOS notifications. If NudgeHound is installed but not running, no nudge comes.
+To have it run by itself: `deploy/app.sh pace install <commit>`, which needs pyxis and a signing identity, as for the digest.
 
 **github**: says what GitHub knows about pull requests and issues, and what needs attention there, over
 MCP (`python -m ypka.github`). It only reads. Give it a

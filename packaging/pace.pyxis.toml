@@ -13,4 +13,6 @@ log_path = "~/Library/Logs/ypka-pace.log"
 run_at_load = true
 # It runs all the time, since sleep can only be measured by a program that was there before it.
 keep_alive = true
+# If it can't start, for example because one runs in a terminal, it tries again once a minute.
+throttle_interval = 60
 umask = 0o077
