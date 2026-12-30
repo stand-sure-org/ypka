@@ -917,3 +917,18 @@ def test_retention_covers_the_days_that_the_annoyance_stop_looks_at() -> None:
     PaceConfig(retention_days=MIN_RETENTION_DAYS)
     with pytest.raises(ValueError, match="at least 7"):
         PaceConfig(retention_days=MIN_RETENTION_DAYS - 1)
+
+
+@pytest.mark.parametrize("minutes", ["0", "-5", "10081", "9" * 400])
+def test_pause_refuses_a_length_outside_one_minute_to_one_week(
+    tmp_path: Path, minutes: str
+) -> None:
+    """A slip of the finger must neither crash nor pause for centuries; `off` is for longer."""
+    d = tmp_path / "pace"
+    assert pace_cli.main(["--dir", str(d), "pause", "--minutes", minutes], now=BASE_TS, tz=UTC) == 2
+    assert not d.exists()
+
+
+def test_an_empty_state_has_no_day() -> None:
+    """`forget` tells "nothing but off" from real data by this default."""
+    assert State().day == ""

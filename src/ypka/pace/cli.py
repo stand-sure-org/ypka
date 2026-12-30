@@ -12,6 +12,8 @@ from pathlib import Path
 from ypka.pace.config import default_dir
 from ypka.pace.store import Busy, PaceStore, StoreUnreadable, forget, locked, status, why
 
+MAX_PAUSE_MINUTES = 7 * 24 * 60
+
 
 def main(
     argv: Sequence[str] | None = None,
@@ -36,6 +38,12 @@ def main(
     sub.add_parser("forget", help="delete store and logs, keeping settings")
 
     args = parser.parse_args(argv)
+    if args.command == "pause" and not 1 <= args.minutes <= MAX_PAUSE_MINUTES:
+        print(
+            f"pace: --minutes must be 1 to {MAX_PAUSE_MINUTES} (one week); use `off` for longer",
+            file=sys.stderr,
+        )
+        return 2
     directory = args.dir if args.dir is not None else default_dir()
     ref_now = time.time() if now is None else now
 
@@ -54,9 +62,6 @@ def main(
             stored = store.load_state()
             today = datetime.fromtimestamp(ref_now, tz).strftime("%Y-%m-%d")
             if args.command == "pause":
-                if args.minutes < 1:
-                    print("pace: --minutes must be at least 1", file=sys.stderr)
-                    return 2
                 paused_until = ref_now + args.minutes * 60.0
                 store.record_pause_day(today, "paused")
                 store.save_state(
