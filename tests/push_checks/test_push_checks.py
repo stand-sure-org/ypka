@@ -113,7 +113,9 @@ def test_other_ways_in_are_refused(code: str) -> None:
 
 
 def test_what_pace_has_today_passes() -> None:
-    for file in (ROOT / ".specify/features/pace").rglob("*.md"):
+    files = list((ROOT / ".specify/features/pace").rglob("*.md"))
+    assert files
+    for file in files:
         assert checks.check_file(str(file.relative_to(ROOT)), file.read_bytes()) == []
 
 
@@ -287,3 +289,35 @@ def test_a_push_to_the_remotes_url_counts_as_that_remote(repo: Repo, tmp_path: P
     repo.commit("old.log", "x")
     repo.git("push", "-q", "--no-verify", "origin", "topic")
     repo.git("push", str(tmp_path / "remote.git"), "topic:another")
+
+
+# --- notes from the last reviews of PR 44 ---------------------------------------------------
+
+
+def test_a_relative_import_inside_pace_passes() -> None:
+    assert (
+        rules("src/ypka/pace/sub/x.py", b"from ...pace import z\nfrom ..rules import y\n") == set()
+    )
+
+
+@pytest.mark.parametrize("code", ["from ... import email\n", "from ...email import index\n"])
+def test_a_relative_import_out_of_a_nested_module_is_refused(code: str) -> None:
+    assert rules("src/ypka/pace/sub/x.py", code.encode()) == {"import"}
+
+
+@pytest.mark.parametrize(
+    ("url", "same"),
+    [
+        ("https://github.com/org/ypka", True),
+        ("ssh://git@github.com/org/ypka.git", True),
+        ("git@github.com:org/ypka.git", True),
+        ("git@gitea.example:org/ypka.git", False),
+        ("https://github.com/other/ypka", False),
+    ],
+)
+def test_a_url_counts_as_a_remote_only_on_the_same_host(
+    monkeypatch: pytest.MonkeyPatch, url: str, same: bool
+) -> None:
+    answers = {"remote": b"origin\n", "remote get-url origin": b"git@github.com:org/ypka.git\n"}
+    monkeypatch.setattr(checks, "git", lambda *args: answers[" ".join(args)])
+    assert checks.known_refs(url) == (["--remotes=origin"] if same else [])
