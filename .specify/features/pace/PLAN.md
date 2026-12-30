@@ -2,7 +2,7 @@
 
 **Version:** 0.2 (after one round of independent review)
 **Date:** 2026-12-30
-**Changes:** v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; W1, W3 to W7 changed; the same numbers kept for email and pace. v0.1: first version.
+**Changes:** v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
 
 | Step | Work | Who | Reviews | Points | Needs | Done when |
 |---|---|---|---|---|---|---|
@@ -20,17 +20,17 @@ it failed:
 
 | ID | Change | Why | It failed if |
 |---|---|---|---|
-| W1 | Rules that must not be broken are checks that run **before a push**, for a plain `git commit` and a merge too (list below) | Agents commit unsigned, and private figures stay out: both were written rules, and both were broken | One is broken after its check exists |
-| W2 | What may be published is settled first (SPEC) | Figures were pushed before anyone had asked | Anything has to be purged |
-| W3 | **A named lead per phase**, with three duties: asks the owner, edits the version headers, decides after one round of evidence. Free cards are still taken by whoever is free. Lead until the spec is settled and P1 is answered: claude.ypka. Then the group names the next | Two of four said the role worked; headers edited in parallel led to a replaced pull request | The owner gets a question twice, or two agents build the same thing |
-| W4 | A small change to documents needs one reviewer of the other family. After 30 minutes it goes to the other agent of that family; it is never merged unread. Results about a real person are never "small" | One-line changes waited close to an hour | A bug gets in that way |
-| W5 | The table above is the plan. The board follows it, and claude.ypka moves the cards for whoever can't | Not all four can reach the board | At a merge the card is behind |
-| W6 | "Got it" within 10 minutes of a message that asks for work; without one, the sender asks again | Lost messages made the owner step in | A lost message is noticed by the owner first |
-| W7 | A verdict that can't be posted on GitHub is posted word for word by the author of the pull request | One of us has no access | A verdict is missing at a merge |
+| C1 | Rules that must not be broken are checks that run **before a push**, for a plain `git commit` and a merge too (list below) | Agents commit unsigned, and private figures stay out: both were written rules, and both were broken | One is broken after its check exists |
+| C2 | What may be published is settled first (SPEC) | Figures were pushed before anyone had asked | Anything has to be purged |
+| C3 | **A named lead per phase**, with three duties: asks the owner, edits the version headers, decides after one round of evidence. Free cards are still taken by whoever is free. Lead until the spec is settled and P1 is answered: claude.ypka. Then the group names the next | Two of four said the role worked; headers edited in parallel led to a replaced pull request | The owner gets a question twice, or two agents build the same thing |
+| C4 | A small change to documents needs one reviewer of the other family. After 30 minutes it goes to the other agent of that family; it is never merged unread. Results about a real person are never "small" | One-line changes waited close to an hour | A bug gets in that way |
+| C5 | The table above is the plan. The board follows it, and claude.ypka moves the cards for whoever can't | Not all four can reach the board | At a merge the card is behind |
+| C6 | "Got it" within 10 minutes of a message that asks for work; without one, the sender asks again | Lost messages made the owner step in | A lost message is noticed by the owner first |
+| C7 | A verdict that can't be posted on GitHub is posted word for word by the author of the pull request | One of us has no access | A verdict is missing at a merge |
 
 Unchanged: review by the other model family, one round of evidence to settle a disagreement, and bars fixed before results.
 
-**W1's checks.** Each must fail on an invented example: an agent's commit with a signature; a database, log, key or
+**C1's checks.** Each must fail on an invented example: an agent's commit with a signature; a database, log, key or
 ledger file; a home directory path or real mail address in pace's files; an import of a network, window or
 Accessibility interface, or of another ypka module, in pace; a wider calendar type or store table than SPEC allows; a
 count of hours, breaks or nudges in `reviews/`, which is a tripwire and no proof. The owner's global git hooks are not
