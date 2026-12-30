@@ -1043,3 +1043,35 @@ def test_public_h1_format_passes_push_checks_for_all_outcomes_including_unestima
 
     with pytest.raises(ValueError, match="not shown"):
         PublicH1Summary("shown", None, None, None, False)
+
+
+def test_start_h1_refuses_while_stored_h1_result_exists_until_forget(tmp_path: Path) -> None:
+    """start_h1 refuses if an h1_result row still exists even after hand-edited settings.toml."""
+    pace_dir = tmp_path / "pace"
+    t0 = BASE_DT.timestamp()
+    start_h1(pace_dir, now=t0)
+    study = _make_paired_study(days=36, per_day=5, p_sent=0.70, p_held=0.35, seed=37, start_ts=t0)
+    with PaceStore(pace_dir) as store:
+        for d in study:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+
+    score_now = t0 + 40 * DAY_S
+    score_h1_once(pace_dir, now=score_now, tz=UTC, n_resamples=500)
+
+    # Hand-edit settings.toml removing h1_* lines while h1_result remains in pace.db.
+    save_config(pace_dir, PaceConfig())
+    with pytest.raises(H1AlreadyScored, match="scored only once"):
+        start_h1(pace_dir, now=score_now + DAY_S)
+
+    # Clearing the store with forget allows starting a fresh H1 test.
+    assert forget(pace_dir) is True
+    fresh = start_h1(pace_dir, now=score_now + DAY_S)
+    assert fresh.h1_active is True
+    assert fresh.h1_started_at == pytest.approx(score_now + DAY_S)
+    assert fresh.settings.hold_back_pairs is True

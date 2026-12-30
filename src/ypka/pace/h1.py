@@ -35,7 +35,6 @@ from typing import Literal
 
 from ypka.pace.config import (
     H1_HORIZON_DAYS,
-    H1_HORIZON_SECONDS,
     PaceConfig,
     assert_readable_dir,
     has_marker,
@@ -610,13 +609,18 @@ def evaluate_h1(
 
 
 def start_h1(directory: Path, *, now: float) -> PaceConfig:
-    """Switch H1 on in ``settings.toml``: sets ``h1_active``, ``h1_started_at``, and hold-back."""
+    """Switch H1 on in ``settings.toml``: sets ``h1_active``, ``h1_started_at``, and hold-back.
+
+    Refuses if ``h1_scored_at`` is set or a stored ``h1_result`` row already exists in ``pace.db``.
+    """
     if not math.isfinite(now):
         raise ValueError("now must be a finite timestamp")
     with locked(directory):
         config = load_config(directory)
         if config.h1_scored_at is not None:
             raise H1AlreadyScored("H1 has already been scored once (NFR-002)")
+        if _read_h1_result_readonly(directory) is not None:
+            raise H1AlreadyScored("H1 already has a stored result; it is scored only once")
         if config.h1_active and config.h1_started_at is not None:
             raise ValueError("H1 has already been started")
         updated = PaceConfig(
@@ -631,10 +635,8 @@ def start_h1(directory: Path, *, now: float) -> PaceConfig:
         return updated
 
 
-def _read_store_readonly(
-    directory: Path, *, since: float | None = None, until: float | None = None
-) -> tuple[list[StoredDecision], list[tuple[str, PauseKind]]]:
-    """Read decisions and pause days in SQLite read-only mode without touching disk."""
+def _read_decisions_readonly(directory: Path, *, since: float) -> list[StoredDecision]:
+    """Read decisions since ``since`` in SQLite read-only mode without touching disk."""
     assert_readable_dir(directory)
     if not directory.exists() or not has_marker(directory):
         raise ValueError("pace directory has no store to evaluate")
@@ -652,18 +654,15 @@ def _read_store_readonly(
         dec_rows = db.execute(
             "SELECT time, rule, status, delayed, active_step, breaks_today,"
             " next_break, next_break_unknown"
-            " FROM decisions"
-            " WHERE (? IS NULL OR time >= ?) AND (? IS NULL OR time <= ?)"
-            " ORDER BY time ASC, rowid ASC",
-            (since, since, until, until),
+            " FROM decisions WHERE time >= ? ORDER BY time ASC, rowid ASC",
+            (since,),
         ).fetchall()
-        pause_rows = db.execute("SELECT day, kind FROM paused_days ORDER BY day ASC").fetchall()
     except sqlite3.Error:
         raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
     finally:
         db.close()
 
-    decisions = [
+    return [
         StoredDecision(
             time=float(r[0]),
             rule=r[1],
@@ -676,8 +675,6 @@ def _read_store_readonly(
         )
         for r in dec_rows
     ]
-    paused: list[tuple[str, PauseKind]] = [(str(r[0]), r[1]) for r in pause_rows]
-    return decisions, paused
 
 
 def store_progress(
@@ -714,7 +711,7 @@ def store_progress(
             target_decisions=target_decisions,
             horizon_days=horizon_days,
         )
-    decisions, _ = _read_store_readonly(directory, since=config.h1_started_at)
+    decisions = _read_decisions_readonly(directory, since=config.h1_started_at)
     return h1_progress(
         decisions,
         now=now,
@@ -986,7 +983,6 @@ def _quantile(sorted_values: Sequence[float], q: float) -> float:
 __all__ = [
     "DEFAULT_RESAMPLES",
     "DEFAULT_SEED",
-    "H1_HORIZON_SECONDS",
     "HORIZON_DAYS",
     "HORIZON_WEEKS",
     "MIN_DAYS",
