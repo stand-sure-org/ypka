@@ -1,8 +1,8 @@
 # Decision: pace, a module that knows when to nudge
 
-**Version:** 0.3 (the owner's answers)
+**Version:** 0.4 (the calendar, by way of a file)
 **Date:** 2026-12-30
-**Changes:** v0.3: Q1 to Q3 answered, as D16 to D18; D11 follows D17. v0.2: D13 to D15, D8 and D9 made exact, Q1 changed to one in two, Q3 added (`reviews/delphi-2026-12-30.md`). v0.1: first version, from the owner's brief of 2026-12-30.
+**Changes:** v0.4: D19. v0.3: Q1 to Q3 answered, as D16 to D18; D11 follows D17. v0.2: D13 to D15, D8 and D9 made exact, Q1 changed to one in two, Q3 added (`reviews/delphi-2026-12-30.md`). v0.1: first version, from the owner's brief of 2026-12-30.
 
 ## Use case
 Someone who works at a Mac forgets to take breaks, to eat, and to stop. Pace notices from how the Mac is used and
@@ -37,6 +37,7 @@ Two hypotheses, either of which may be false:
 | D16 | **One nudge in two may be held back at random** while H1 is tested, for up to 12 weeks. | Owner, 2026-12-30 (Q1) |
 | D17 | **Pace may replace any of the older reminders.** None is protected and none has to go; D11 says when. | Owner, 2026-12-30 (Q2) |
 | D18 | **It may read, as a yes or no, whether something keeps the display awake.** Never by which app. A tool that keeps a Mac awake can make this "yes" all day, so it never decides anything alone, and it is dropped if P1 finds that it tells us nothing. | Owner, 2026-12-30 (Q3); the limits are the agents' |
+| D19 | **Pace gets no calendar permission.** A small script on a schedule reads the calendar by a way that already works, and writes busy times to a file; pace reads the file. | Owner's proposal, 2026-12-30; the file's contents and limits are the agents' |
 
 "Proposed" means open to the group now and to the owner's veto always.
 

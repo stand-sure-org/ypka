@@ -1,19 +1,20 @@
 # Plan: pace
 
-**Version:** 0.6 (the trial week runs)
+**Version:** 0.7 (the calendar as a card of its own)
 **Date:** 2026-12-30
-**Changes:** v0.6: from SPEC 0.6; P5 runs, and P6 is written before any real decision is read. v0.5: P3b is done; the owner said yes to a trial week (P5). v0.4: from SPEC 0.5. P1 is done but for the calendar and D18, and P3b does not wait for them: pace works from input alone (FR-003). v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
+**Changes:** v0.7: from SPEC 0.8 and DECISION 0.4; P1b; P6's code is done. v0.6: from SPEC 0.6; P5 runs, and P6 is written before any real decision is read. v0.5: P3b is done; the owner said yes to a trial week (P5). v0.4: from SPEC 0.5. P1 is done but for the calendar and D18, and P3b does not wait for them: pace works from input alone (FR-003). v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
 
 | Step | Work | Who | Reviews | Points | Needs | Done when |
 |---|---|---|---|---|---|---|
 | P0, **done** | Checks for the rules that must not be broken (below) | claude.seesaw | gemini.seesaw, who also writes the planted examples | 3 | - | Each check fails on a planted example |
-| P1, **in part** | Feasibility: idle time from launchd, locked, and with an agent at the mouse; calendar access; whether D18 is any use | claude.ypka | gemini.ypka | 3 | - | SPEC's "not known yet" is answered |
+| P1, **in part** | Feasibility: idle time from launchd, locked, and with an agent at the mouse; calendar access (answered: P1b); whether D18 is any use | claude.ypka | gemini.ypka | 3 | - | SPEC's "not known yet" is answered |
+| P1b, **in review** | The calendar exporter and the reader of `busy.json`; installed only after P5, with the owner's yes | gemini.ypka | claude.seesaw | 3 | P3b, D19 | FR-002, FR-003 and FR-021 are tested on invented entries |
 | P2, **done** | The rules, on invented days | gemini.ypka | claude.ypka | 5 | P1 | FR-004 to FR-012 are tested with a fake clock |
 | P3, **done** | Showing and recalling a nudge, both ways | claude.seesaw | gemini.ypka | 3 | - | FR-013 and FR-014 are tested; a dog comes and is recalled |
 | P4, **done** | Store, `status`, `why`, `forget` | gemini.seesaw; claude.ypka commits it | claude.seesaw | 3 | P2 | FR-015 to FR-017 are tested |
 | P3b, **done** | The loop that ties them together | claude.ypka | gemini.ypka | 5 | P1, P3, P4 | FR-020 is tested, with a pause, `off` and `forget` in the middle of a round |
 | P5, **running** | Install for the owner, one week of breaks | claude.ypka | gemini.seesaw | 2 | P0 to P4 with P3b, the owner's yes | A week without a wrong nudge that a rule should have stopped |
-| P6, **in review** | H1's test | gemini.ypka | claude.seesaw | 5 | P5, D16 | NFR-002 is answered once |
+| P6, **code done** | H1's test | gemini.ypka | claude.seesaw | 5 | P5, D16 | NFR-002 is answered once |
 
 ## What we do differently from email
 After the email work, the owner asked us to try changes to how we work and see whether they help. Each has a sign that
