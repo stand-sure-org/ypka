@@ -241,13 +241,45 @@ DDL = re.compile(
     r"\b(CREATE\s+(TEMP\w*\s+|VIRTUAL\s+)?TABLE|ALTER\s+TABLE)\s+[\w\"'`\[]+\s*(\(|\w)", re.I
 )
 TABLES = {
-    "decisions": {"time", "rule", "status", "delayed", "active_step", "breaks_today", "next_break"},
+    # SPEC 0.3 FR-015: decisions, paused_days, and one overwritten current_state row.
+    "decisions": {
+        "time",
+        "rule",
+        "status",
+        "delayed",
+        "active_step",
+        "breaks_today",
+        "next_break",
+        "next_break_unknown",
+    },
     "paused_days": {"day", "kind"},
     "current_state": {
-        "id", "active_seconds", "last_input", "last_break_end", "paused_until", "last_why",
+        "id",
+        "day",
+        "last_tick",
+        "last_input_at",
+        "active_seconds",
+        "away_seconds",
+        "away_start",
+        "in_break",
+        "break_started_at",
+        "first_fired",
+        "firm_fired",
+        "first_delayed",
+        "firm_delayed",
+        "nudge_on_screen",
+        "first_decisions_today",
+        "firm_nudges_today",
+        "breaks_today",
+        "pair_next",
+        "calendar_available",
+        "last_hold_reason",
+        "paused_until",
+        "active_nudge_id",
+        "off",
     },
-}  # fmt: skip
-"""SPEC FR-015. A change here is a change to what pace keeps, so it needs the SPEC to change."""
+}
+"""SPEC 0.3 FR-015. A change here is a change to what pace keeps, so it needs the SPEC to change."""
 
 
 def _only_tables(action: int, arg: str | None, *_: object) -> int:
