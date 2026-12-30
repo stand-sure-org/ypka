@@ -1,8 +1,8 @@
 # Spec: pace
 
-**Version:** 0.3 (from the review of P2)
+**Version:** 0.4 (from building P3 and P4)
 **Date:** 2026-12-30
-**Changes:** v0.3: what a locked screen, a gap between looks and a break that begins just before a nudge count as, all before any real use (FR-004, FR-008, FR-015, FR-018, NFR-001). v0.2: from DECISION 0.2. NFR-002 has a new design, because the first could not detect its own bar; retention is 14 days, not 90; meetings, pauses and caps are made exact; a list of what may be published (`reviews/delphi-2026-12-30.md`). v0.1: first version, from DECISION 0.1. Breaks only (D5).
+**Changes:** v0.4: from DECISION 0.3. The 90-minute nudge also waits for input (FR-008); recall only where it is possible (FR-009, FR-013); both nudges have normal urgency (FR-013); "deleted", no longer "overwritten", what `forget` keeps, and at least 7 days of retention (FR-016); a folder of its own (FR-019); one look a minute (FR-020). v0.3, which also changed FR-005: what a locked screen, a gap between looks and a break that begins just before a nudge count as, all before any real use (FR-004, FR-008, FR-015, FR-018, NFR-001). v0.2: from DECISION 0.2. NFR-002 has a new design, because the first could not detect its own bar; retention is 14 days, not 90; meetings, pauses and caps are made exact; a list of what may be published (`reviews/delphi-2026-12-30.md`). v0.1: first version, from DECISION 0.1. Breaks only (D5).
 
 ## What it reads
 
@@ -20,18 +20,19 @@
 | FR-005 | Time without input inside a busy span, on a Mac that is neither locked nor asleep, is neither work nor a break: the person may be talking or watching. Time with input inside it is work. | D3 |
 | FR-006 | **Active time** is the time since the last break ended, less what FR-005 leaves out. It starts from zero after a pause or quiet hours. | D7 |
 | FR-007 | Suggest a break at 50 minutes of active time, and more firmly at 90. The 90-minute nudge comes whether or not the first was held back. | D5 |
-| FR-008 | Hold a nudge while a busy span runs, for 5 minutes after it, and when one starts within 15 minutes. A delayed nudge keeps its rule and is marked as delayed. No nudge comes in a minute without input: the chair may be empty. | D3 |
-| FR-009 | Drop a nudge once a break has started, and recall it if it is on screen. | D7 |
+| FR-008 | Hold a nudge while a busy span runs, for 5 minutes after it, and when one starts within 15 minutes. A delayed nudge keeps its rule and is marked as delayed. No nudge, the one at 90 minutes included, comes in a minute without input: the chair may be empty. It waits for the next input. | D3 |
+| FR-009 | Drop a nudge once a break has started, and recall it if it is on screen and can be recalled. A pause and `off` recall it too. | D7 |
 | FR-010 | At most 6 decisions a day at 50 minutes, counted alike whether shown or held back, and at most 3 nudges at 90. None in quiet hours, none while paused. | D5 |
 | FR-011 | Every number above is a setting with that default. | D2 |
 | FR-012 | `why` says in one sentence which rule caused the last nudge, or what holds the next one. | D6 |
 | FR-018 | A gap of more than 3 minutes between two looks that sleep does not explain, or a clock that went back, is **unknown**: neither work nor a break. Sleep is measured, never guessed from a gap. | D7 |
+| FR-020 | Once a minute: read the signals, decide, show, store; once a day, delete what is too old. Each round loads the state again under the lock, and lets the lock go while a nudge is shown. A pause, `off` or `forget` that comes in between wins. | D7, D14 |
 
 ## How it nudges
 
 | ID | Requirement | Source |
 |---|---|---|
-| FR-013 | One interface, `show` and `recall`, with two implementations: a macOS notification, and NudgeHound's drop folder. A dropped nudge says `"escalate": false` and carries a fixed text and a random id: no minutes, no calendar, no name. | D8 |
+| FR-013 | One interface, `show` and `recall`, with two implementations: a macOS notification, and NudgeHound's drop folder. A dropped nudge says `"escalate": false` and carries a fixed text and a random id: no minutes, no calendar, no name. Both nudges have normal urgency, so that a snooze holds; the one at 90 minutes only has firmer words. A macOS notification can't be recalled from a script. | D8 |
 | FR-014 | A decision is `sent`, `held back` (at random) or `failed` (could not be handed over). `sent` does not claim that it was seen. | D13 |
 
 ## What it keeps
@@ -39,8 +40,9 @@
 | ID | Requirement | Source |
 |---|---|---|
 | FR-015 | For each decision: time, rule, `sent`, `held back` or `failed`, delayed or not, active time in steps of 10 minutes, breaks so far that day, and when the next break began, or that this is unknown. Besides that: the dates it was paused or off, and one row of current state that is overwritten. Nothing else, and no log of single minutes. | D4, D7, D14 |
-| FR-016 | Store, log and settings are readable by the owner only (0600, in a 0700 directory that is not synced). Rows and logs are overwritten and deleted after 14 days; while H1 is tested, 2 weeks after it is scored. `forget` deletes all but the settings, at once. | D3, D14 |
+| FR-016 | Store, log and settings are readable by the owner only (0600, in a 0700 directory that is not synced). Rows and logs are deleted after 14 days; while H1 is tested, 2 weeks after it is scored. The setting can't go below 7 days, which NFR-004 needs. `forget` deletes at once all but the settings and whether it is off, the pause days of NFR-004 included. Pace also deletes the files that NudgeHound keeps of its nudges. "Deleted" is no promise about old disk blocks, and a backup may keep copies. | D3, D14 |
 | FR-017 | The module opens no network socket and starts no network tool, loopback included. A test proves it. | D3 |
+| FR-019 | Pace marks the folder it creates. No command reads, changes or deletes anything in another folder that is not empty. | D14 |
 
 ## Bars, fixed before any result
 
