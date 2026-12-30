@@ -13,7 +13,16 @@ from pathlib import Path
 from ypka.pace.config import default_dir
 from ypka.pace.loop import run
 from ypka.pace.nudge import Nudger, pick
-from ypka.pace.store import Busy, PaceStore, StoreUnreadable, forget_all, locked, status, why
+from ypka.pace.store import (
+    Busy,
+    PaceStore,
+    StoreUnreadable,
+    forget_all,
+    locked,
+    remove_busy_files,
+    status,
+    why,
+)
 from ypka.pace.types import State
 
 MAX_PAUSE_MINUTES = 7 * 24 * 60
@@ -100,6 +109,8 @@ def _control(
             return None, "pace resumed"
 
         if stored.off:
+            if args.command == "off":
+                remove_busy_files(directory)
             return None, "pace is already off; `resume` turns it on again"
 
         today = datetime.fromtimestamp(now, tz).strftime("%Y-%m-%d")
@@ -124,6 +135,8 @@ def _control(
             active_nudge_id=None,
             off=off,
         )
+        if off:
+            remove_busy_files(directory)
         return stored.active_nudge_id, message
 
 

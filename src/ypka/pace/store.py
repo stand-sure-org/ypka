@@ -30,6 +30,11 @@ from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Literal, get_args
 
+from ypka.pace.calendar_busy import (
+    BUSY_FILE,
+    MAX_BUSY_FUTURE_SECONDS,
+    read_busy_written_at,
+)
 from ypka.pace.config import (
     H1_HORIZON_SECONDS,
     LOCK_FILE,
@@ -624,10 +629,14 @@ class PaceStore:
     ) -> tuple[int, int]:
         """Delete rows, expired ``current_state``, and log files past retention (FR-016).
 
+        Also deletes ``busy.json`` (and stale ``busy.json.tmp*`` files) more than 1 day old,
+        even while H1 holds decision rows.
+
         Returns ``(deleted_rows, deleted_log_files)``.
         """
         if not has_marker(self._dir):
             raise ValueError("refusing to expire directory without .ypka-pace marker")
+        _expire_busy_files(self._dir, now=now)
         cfg = config or PaceConfig()
         cutoff = _retention_cutoff(now, cfg)
         if cutoff is None:
@@ -686,6 +695,56 @@ def _is_pace_log(entry: Path) -> bool:
         return entry.name == f"{date.fromisoformat(entry.stem).isoformat()}.log"
     except ValueError:
         return False
+
+
+def _is_busy_file(name: str) -> bool:
+    return name == BUSY_FILE or name == f"{BUSY_FILE}.tmp" or name.startswith(f"{BUSY_FILE}.tmp.")
+
+
+def remove_busy_files(directory: Path) -> bool:
+    """Delete ``busy.json`` and leftover ``busy.json.tmp*`` regular files (FR-016).
+
+    Refuses any directory without pace's ``.ypka-pace`` marker and never follows symlinks.
+    """
+    if directory.is_symlink() or not directory.is_dir() or not has_marker(directory):
+        return False
+    removed = False
+    for entry in sorted(directory.iterdir()):
+        if (
+            _is_busy_file(entry.name)
+            and not entry.is_symlink()
+            and entry.is_file()
+            and _unlink_regular(entry)
+        ):
+            removed = True
+    return removed
+
+
+def _expire_busy_files(directory: Path, *, now: float) -> int:
+    """Delete ``busy.json`` (and stale ``busy.json.tmp*``) more than 1 day old (FR-016)."""
+    if not math.isfinite(now) or directory.is_symlink() or not has_marker(directory):
+        return 0
+    removed = 0
+    for entry in sorted(directory.iterdir()):
+        if not _is_busy_file(entry.name) or entry.is_symlink():
+            continue
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if entry.name == BUSY_FILE:
+            written_at = read_busy_written_at(directory)
+            if written_at is not None and written_at <= now + MAX_BUSY_FUTURE_SECONDS:
+                age = now - written_at
+            else:
+                age = now - st.st_mtime
+        else:
+            age = now - st.st_mtime
+        if age > SECONDS_PER_DAY and _unlink_regular(entry):
+            removed += 1
+    return removed
 
 
 def _expire_logs(directory: Path, cutoff_day: str) -> int:
@@ -787,10 +846,18 @@ def forget_all(
                     logs_removed = True
             if not any(logs_dir.iterdir()):
                 logs_dir.rmdir()
-        left_behind = any((directory / name).is_file() for name in SIDE_FILES)
+        busy_files = [
+            entry
+            for entry in directory.iterdir()
+            if _is_busy_file(entry.name) and not entry.is_symlink() and entry.is_file()
+        ]
+        left_behind = any((directory / name).is_file() for name in SIDE_FILES) or bool(busy_files)
         if not db_has_data and not logs_removed and not left_behind:
             return False, None
         removed = logs_removed
+        for entry in busy_files:
+            if _unlink_regular(entry):
+                removed = True
         for name in (*SIDE_FILES, DB_NAME):  # an interrupted run must not leave only these
             if _unlink_regular(directory / name):
                 removed = True

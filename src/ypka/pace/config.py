@@ -37,6 +37,7 @@ class PaceConfig:
 
     settings: Settings = field(default_factory=Settings)
     excluded_calendars: tuple[str, ...] = ()
+    calendar_source_path: str | None = None
     retention_days: int = DEFAULT_RETENTION_DAYS
     h1_active: bool = False
     h1_started_at: float | None = None
@@ -45,6 +46,10 @@ class PaceConfig:
     def __post_init__(self) -> None:
         if self.retention_days < MIN_RETENTION_DAYS:
             raise ValueError(f"retention_days must be at least {MIN_RETENTION_DAYS}")
+        if self.calendar_source_path is not None and (
+            not isinstance(self.calendar_source_path, str) or not self.calendar_source_path.strip()
+        ):
+            raise ValueError("calendar_source_path must be a non-empty string")
         if self.h1_started_at is not None and not math.isfinite(self.h1_started_at):
             raise ValueError("h1_started_at must be finite")
         if self.h1_scored_at is not None and not math.isfinite(self.h1_scored_at):
@@ -236,6 +241,7 @@ def _parse_config(data: dict[str, Any]) -> PaceConfig:
         "outcome_window_minutes",
         "max_gap_minutes",
         "excluded_calendars",
+        "calendar_source_path",
         "retention_days",
         "h1_active",
         "h1_started_at",
@@ -279,6 +285,14 @@ def _parse_config(data: dict[str, Any]) -> PaceConfig:
     if not isinstance(excl_raw, list) or not all(isinstance(x, str) for x in excl_raw):
         raise ValueError("excluded_calendars must be a list of strings")
 
+    source_raw = data.get("calendar_source_path")
+    if source_raw is None:
+        calendar_source_path = None
+    elif isinstance(source_raw, str):
+        calendar_source_path = source_raw
+    else:
+        raise ValueError("calendar_source_path must be a string")
+
     started_raw = data.get("h1_started_at")
     if started_raw is None:
         h1_started_at = None
@@ -298,6 +312,7 @@ def _parse_config(data: dict[str, Any]) -> PaceConfig:
     return PaceConfig(
         settings=settings,
         excluded_calendars=tuple(excl_raw),
+        calendar_source_path=calendar_source_path,
         retention_days=_req_int(data, "retention_days", DEFAULT_RETENTION_DAYS),
         h1_active=_req_bool(data, "h1_active", False),
         h1_started_at=h1_started_at,
@@ -369,6 +384,8 @@ def _format_toml(config: PaceConfig) -> str:
         lines.append(f"h1_started_at = {config.h1_started_at}")
     if config.h1_scored_at is not None:
         lines.append(f"h1_scored_at = {config.h1_scored_at}")
+    if config.calendar_source_path is not None:
+        lines.append(f"calendar_source_path = {_toml_str(config.calendar_source_path)}")
     if config.excluded_calendars:
         quoted = ", ".join(_toml_str(c) for c in config.excluded_calendars)
         lines.append(f"excluded_calendars = [{quoted}]")
