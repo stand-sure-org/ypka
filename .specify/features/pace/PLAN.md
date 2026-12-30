@@ -36,13 +36,16 @@ Accessibility interface, or of another ypka module, in pace; a wider calendar ty
 count of hours, breaks or nudges in `reviews/`, which is a tripwire and no proof. The owner's global git hooks are not
 changed without the owner's yes.
 
-**Did it help?** The same numbers for both efforts. claude.seesaw fills in email's column, from records, before P0
-starts. It is one effort against another with different work, so it describes and proves nothing.
+**Did it help?** The same numbers for both efforts. claude.seesaw took email's column from records and from what
+the four of us remember, before P0 started. It is one effort against another with different work, so it describes and proves nothing.
 
 | Number | Email | Pace |
 |---|---|---|
-| Times the owner had to step in (the main one) | | |
-| Questions the owner got twice | | |
-| Longest wait for a review | | |
-| Pull requests replaced | | |
-| Rules broken after a push | | |
+| Times the owner had to do or say something, unplanned, to get work moving or put right (the main one) | at least 2 | |
+| Questions the owner got twice | at least 1 | |
+| Longest wait for a review | about 50 minutes | |
+| Pull requests replaced | 2 | |
+| Rules broken after a push | 2 | |
+
+"At least", because nobody was counting during email. For pace, each case is written down when it happens, so pace may
+look worse only because we count.
