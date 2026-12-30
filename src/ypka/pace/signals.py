@@ -63,6 +63,8 @@ def _ask_session() -> tuple[bool | None, bool | None]:
 
     def flag(name: bytes) -> bool | None:
         key = foundation.CFStringCreateWithCString(None, name, _UTF8)
+        if not key:  # releasing nothing would end the process
+            raise SignalUnavailable("no memory for a name")
         try:
             value = foundation.CFDictionaryGetValue(session, key)
             if not value or foundation.CFGetTypeID(value) != foundation.CFBooleanGetTypeID():
@@ -88,6 +90,8 @@ def idle_seconds(ask: Callable[[], float] = _ask_idle) -> float:
 def is_locked(ask: Callable[[], tuple[bool | None, bool | None]] = _ask_session) -> bool:
     """Whether the screen is locked, or shows somebody else's session."""
     locked, on_screen = ask()
+    if locked is None and on_screen is None:
+        raise SignalUnavailable("macOS no longer says whether the screen is locked")
     return locked is True or on_screen is False
 
 
@@ -97,7 +101,7 @@ def _asleep_since_boot() -> float:
         return time.clock_gettime(time.CLOCK_MONOTONIC_RAW) - time.clock_gettime(
             time.CLOCK_UPTIME_RAW
         )
-    except AttributeError as error:
+    except (AttributeError, OSError) as error:
         raise SignalUnavailable("no macOS clocks") from error
 
 
@@ -113,5 +117,6 @@ class SleepMeter:
 
     def slept_since_last_look(self) -> float:
         now = self._ask()
-        slept, self._last = max(0.0, now - self._last), now
+        slept = max(0.0, now - self._last)
+        self._last = max(self._last, now)  # the clocks are read one after the other: jitter
         return slept

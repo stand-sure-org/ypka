@@ -25,7 +25,6 @@ def test_an_impossible_idle_time_is_unavailable(answer: float) -> None:
         (False, True, False),
         (True, True, True),
         (None, False, True),  # somebody else's session is on the screen
-        (None, None, False),
     ],
 )
 def test_locked_or_another_session(
@@ -34,8 +33,13 @@ def test_locked_or_another_session(
     assert is_locked(lambda: (locked, on_screen)) is expected
 
 
+def test_a_lock_that_macos_no_longer_reports_is_unavailable() -> None:
+    with pytest.raises(SignalUnavailable):
+        is_locked(lambda: (None, None))
+
+
 def test_sleep_is_the_growth_between_two_looks() -> None:
-    answers = iter([100.0, 100.0, 460.0, 459.9, 459.9])
+    answers = iter([100.0, 100.0, 460.0, 459.9, 460.0])
     meter = SleepMeter(lambda: next(answers))
     looks = [meter.slept_since_last_look() for _ in range(4)]
     assert looks == [0.0, 360.0, 0.0, 0.0]  # what came before the meter is not counted
