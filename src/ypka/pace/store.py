@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from ypka.pace.config import (
     LOCK_FILE,
@@ -72,23 +72,9 @@ LogEvent = Literal[
     "unknown_gap",
     "annoyance_stop",
 ]
-LOG_EVENTS: frozenset[str] = frozenset(
-    {
-        "started",
-        "stopped",
-        "paused",
-        "resumed",
-        "turned_off",
-        "expired",
-        "nudge_sent",
-        "nudge_held_back",
-        "nudge_failed",
-        "nudge_recalled",
-        "calendar_unavailable",
-        "unknown_gap",
-        "annoyance_stop",
-    }
-)
+LOG_EVENTS: frozenset[str] = frozenset(get_args(LogEvent))
+
+SIDE_FILES = tuple(f"{DB_NAME}-{kind}" for kind in ("wal", "shm", "journal"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
@@ -446,6 +432,17 @@ class PaceStore:
             ),
         )
 
+    def confirm_sent(self, decided_at: float) -> bool:
+        """A nudge is stored as ``failed`` until it was handed over. False if it is gone."""
+        with self._db:
+            return (
+                self._db.execute(
+                    "UPDATE decisions SET status = 'sent' WHERE time = ? AND status = 'failed'",
+                    (decided_at,),
+                ).rowcount
+                > 0
+            )
+
     def record_break(self, break_started_at: float, *, detected_at: float) -> int:
         """Fill ``next_break`` on open decisions that completed before ``detected_at`` (NFR-001)."""
         with self._db:
@@ -648,17 +645,17 @@ def _expire_logs(directory: Path, cutoff_day: str) -> int:
     return removed
 
 
-def _peek_off_and_has_data(directory: Path) -> tuple[bool, bool]:
-    """Return ``(is_off, has_data_to_forget)`` before unlinking ``pace.db``."""
+def _peek_before_forgetting(directory: Path) -> tuple[bool, bool, str | None]:
+    """Return ``(is_off, has_data_to_forget, active_nudge_id)`` before unlinking ``pace.db``."""
     db_path = directory / DB_NAME
     if db_path.is_symlink() or not db_path.is_file():
-        return False, False
+        return False, False, None
     try:
         db = _open_readonly_db(directory)
     except StoreUnreadable:
-        return False, True
+        return False, True, None
     if db is None:
-        return False, False
+        return False, False, None
     try:
         row = db.execute(
             "SELECT day, last_tick, last_input_at, active_seconds, away_seconds,"
@@ -668,12 +665,12 @@ def _peek_off_and_has_data(directory: Path) -> tuple[bool, bool]:
         dec_count = db.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
         pause_count = db.execute("SELECT COUNT(*) FROM paused_days").fetchone()[0]
     except sqlite3.Error:
-        return False, True
+        return False, True, None
     finally:
         db.close()
 
     if row is None:
-        return False, True
+        return False, True, None
     day, last_tick, last_input, active_s, away_s, paused_until, nudge_id, off_flag = row
     is_off = bool(off_flag)
     only_off = (
@@ -688,29 +685,38 @@ def _peek_off_and_has_data(directory: Path) -> tuple[bool, bool]:
         and paused_until is None
         and nudge_id is None
     )
-    return is_off, not only_off
+    return is_off, not only_off, None if nudge_id is None else str(nudge_id)
 
 
 def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
+    """``forget_all`` for a caller that has no nudge to recall."""
+    return forget_all(directory, timeout=timeout)[0]
+
+
+def forget_all(
+    directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT
+) -> tuple[bool, str | None]:
     """Immediately delete pace's store and logs while keeping ``settings.toml``, ``lock``, and
     the ``.ypka-pace`` marker.
 
     If pace was turned off, a fresh empty store is recreated with ``off = True`` only (no old
     timestamps or records remain). Refuses any non-pace directory (missing ``.ypka-pace`` marker)
-    and takes the lock first. Returns ``False`` when nothing remains to delete (FR-016).
+    and takes the lock first. Pause days go
+    too, on purpose: the owner asked for everything. Returns whether
+    anything was deleted (FR-016), and the nudge that the caller now has to recall.
     """
     if directory.is_symlink():
         raise ValueError("pace directory must not be a symlink")
     if not directory.exists():
-        return False
+        return False, None
     if not directory.is_dir():
         raise ValueError("pace path is not a directory")
     if not has_marker(directory):
         assert_readable_dir(directory)
-        return False
+        return False, None
 
     with locked(directory, timeout=timeout):
-        was_off, db_has_data = _peek_off_and_has_data(directory)
+        was_off, db_has_data, nudge_id = _peek_before_forgetting(directory)
         logs_removed = False
         logs_dir = directory / LOGS_DIR
         if logs_dir.is_dir() and not logs_dir.is_symlink():
@@ -719,16 +725,17 @@ def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
                     logs_removed = True
             if not any(logs_dir.iterdir()):
                 logs_dir.rmdir()
-        if not db_has_data and not logs_removed:
-            return False
+        left_behind = any((directory / name).is_file() for name in SIDE_FILES)
+        if not db_has_data and not logs_removed and not left_behind:
+            return False, None
         removed = logs_removed
-        for name in (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", f"{DB_NAME}-journal"):
+        for name in (*SIDE_FILES, DB_NAME):  # an interrupted run must not leave only these
             if _unlink_regular(directory / name):
                 removed = True
         if was_off:
             with PaceStore(directory) as fresh:
                 fresh.save_state(State(), paused_until=None, active_nudge_id=None, off=True)
-        return removed
+        return removed, nudge_id
 
 
 def _open_readonly_db(directory: Path) -> sqlite3.Connection | None:
@@ -868,13 +875,11 @@ def status(
 
     if stored.off:
         mode = "off"
-    elif annoyed:
-        mode = "stopped (paused or off on 3+ days in the last 7; NFR-004)"
     elif is_paused:
         mode = "paused"
     elif state.in_break:
         mode = "on break"
-    elif state.last_tick is None:
+    elif state.last_tick is None and not state.day:
         mode = "not started yet"
     else:
         mode = "running"
@@ -900,7 +905,7 @@ def status(
     if recent_pauses:
         lines.append(
             f"paused/off in last 7 days: {len(recent_pauses)} day(s)"
-            + (" — stop and ask (NFR-004)" if annoyed else "")
+            + (" (is it more bother than help? NFR-004)" if annoyed else "")
         )
     return "\n".join(lines)
 
@@ -930,7 +935,7 @@ def why(
             )
     if stored.paused_until is not None and ref_now < stored.paused_until:
         return "Nudges are held while pace is paused."
-    if state.last_tick is None and latest is None:
+    if state.last_tick is None and not state.day and latest is None:
         return "Pace has not run yet, so no nudge has been decided."
     if (
         latest is not None

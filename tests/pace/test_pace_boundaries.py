@@ -154,9 +154,7 @@ C_SIGNALS = {
             "_last",
         ]
     ),
-    "builtins": set(
-        ["bytes", "RuntimeError", "OSError", "AttributeError", "float", "bool", "max", "tuple"]
-    ),
+    "builtins": set(["RuntimeError", "OSError", "AttributeError", "float", "bool", "max", "tuple"]),
 }
 
 
@@ -173,9 +171,6 @@ def _asks_macos_only_for_these(source: str) -> bool:
         return False
     if not {n.attr for n in nodes if isinstance(n, ast.Attribute)} <= C_SIGNALS["attributes"]:
         return False
-    used = {n.id for n in nodes if isinstance(n, ast.Name)} & set(dir(builtins))
-    if not used <= C_SIGNALS["builtins"]:
-        return False
     texts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, bytes)}
     if not texts <= C_SIGNALS["names asked of the session"]:
         return False
@@ -183,6 +178,9 @@ def _asks_macos_only_for_these(source: str) -> bool:
     types = [n.annotation for n in nodes if isinstance(n, ast.arg | ast.AnnAssign) and n.annotation]
     types += [n.returns for n in nodes if isinstance(n, ast.FunctionDef) and n.returns]
     in_types = {id(m) for t in types for m in ast.walk(t)}
+    names = {n.id for n in nodes if isinstance(n, ast.Name) and id(n) not in in_types}
+    if not names & set(dir(builtins)) <= C_SIGNALS["builtins"]:
+        return False
     if any(isinstance(n, ast.Subscript) and id(n) not in in_types for n in nodes):
         return False
     # A library is opened by the name of a constant that is set once, to one of the two paths.
@@ -238,6 +236,7 @@ def test_signals_asks_macos_only_for_idle_time_and_the_lock() -> None:
         "\nP = 'libc.dylib'\nctypes.CDLL(P)",
         "import ctypes\n__import__('os')",
         "from operator import attrgetter",
+        "import ctypes\nlib.CFStringCreateWithCString(None, bytes('kCGSSession', 'utf-8'), 0)",
     ],
 )
 def test_the_c_exception_cannot_be_stretched(source: str) -> None:
