@@ -67,194 +67,223 @@ class PaceRules:
         st = self._state
         cfg = self._settings
         now = sample.now
-        if st.last_tick is not None and now < st.last_tick:
-            raise ValueError("sample time cannot move backward")
-
+        prev = st.last_tick
+        last_input_at = now - sample.idle_seconds
         local_dt = datetime.fromtimestamp(now, self._tz)
         day_str = local_dt.strftime("%Y-%m-%d")
-        day_changed = bool(st.day) and day_str != st.day
+
+        st.calendar_available = sample.busy is not None
+        merged_busy = _merge_spans(sample.busy) if sample.busy is not None else ()
+        break_seconds = cfg.break_minutes * 60.0
+        max_gap_seconds = cfg.max_gap_minutes * 60.0
+
+        # 1. Backward clock jump (NTP/manual adjustment): treat as unknown gap, do not raise.
+        if prev is not None and now < prev:
+            if not st.in_break:
+                st.away_seconds = 0.0
+                st.away_start = None
+            st.last_tick = now
+            st.last_input_at = last_input_at
+            return self._finish_tick(
+                sample,
+                local_dt,
+                merged_busy,
+                recall=False,
+                break_started_at=None,
+                unknown_gap=(now, prev),
+                had_input=False,
+            )
+
         if not st.day:
             st.day = day_str
-        elif day_changed:
+        elif day_str > st.day:
             st.day = day_str
             st.first_decisions_today = 0
             st.firm_nudges_today = 0
             st.breaks_today = 0
             st.pair_next = None
 
-        st.calendar_available = sample.busy is not None
-        merged_busy = _merge_spans(sample.busy) if sample.busy is not None else ()
-        break_seconds = cfg.break_minutes * 60.0
-        last_input_at = now - sample.idle_seconds
-        prev = st.last_tick
-        dt = (now - prev) if prev is not None else 0.0
+        # 2. First observation ever: initialize without inventing elapsed active time.
+        if prev is None:
+            if sample.locked:
+                away = sample.idle_seconds
+                away_start: float | None = last_input_at if away > 0.0 else now
+            else:
+                away = _free_overlap(last_input_at, now, merged_busy)
+                away_start = _idle_start(last_input_at, now, merged_busy) if away > 0.0 else None
+            st.away_seconds = away
+            st.away_start = away_start
+            if away >= break_seconds:
+                st.in_break = True
+                st.break_started_at = away_start
+            else:
+                st.in_break = False
+            st.last_tick = now
+            st.last_input_at = last_input_at
+            return self._finish_tick(
+                sample,
+                local_dt,
+                merged_busy,
+                recall=False,
+                break_started_at=None,
+                unknown_gap=None,
+                had_input=False,
+            )
 
+        dt = now - prev
+        slept = min(sample.slept_seconds, dt)
+        awake_dt = dt - slept
+        awake_start = prev + slept
+        had_input = (not sample.locked) and (last_input_at > prev)
         recall = False
         break_started_at: float | None = None
+        unknown_gap: tuple[float, float] | None = None
 
-        # 1. Sleep/suspend gap (FR-004): a sleeping Mac counts as a break starting at last input.
-        if prev is not None and dt >= break_seconds:
-            if not st.in_break:
-                start = st.non_busy_idle_start
-                if start is None:
-                    start = st.last_input_at if st.last_input_at is not None else prev
-                break_started_at = start
-                if self._day_of(start) == st.day:
-                    st.breaks_today += 1
-                if st.nudge_on_screen:
-                    recall = True
-            self._reset_stretch()
-            st.in_break = True
-            st.break_started_at = break_started_at or st.break_started_at
-            # If the user already woke and gave input before this poll, the break has ended.
-            if not sample.locked and sample.idle_seconds < break_seconds:
+        # 3. Sleep time counts as away time even during a meeting (FR-004: break after 5 min).
+        if slept > 0.0:
+            if st.in_break:
+                st.away_seconds += slept
+            else:
+                if st.away_start is None:
+                    st.away_start = st.last_input_at if st.last_input_at is not None else prev
+                st.away_seconds += slept
+                if st.away_seconds >= break_seconds:
+                    recall, break_started_at = self._trigger_break(st.away_start)
+
+        # 4. Awake gap without sleep is unknown: neither work nor break.
+        if awake_dt > max_gap_seconds:
+            unknown_gap = (awake_start, now)
+            if st.in_break and had_input:
                 st.in_break = False
                 st.break_started_at = None
-                st.non_busy_idle_seconds = _free_overlap(last_input_at, now, merged_busy)
-                st.non_busy_idle_start = last_input_at if st.non_busy_idle_seconds > 0.0 else None
+                st.away_seconds = 0.0
+                st.away_start = None
+            elif not st.in_break:
+                st.away_seconds = 0.0
+                st.away_start = None
             st.last_tick = now
             st.last_input_at = last_input_at
-            if sample.paused:
-                return self._hold_result(
-                    "Nudges are held while pace is paused.", recall, break_started_at
-                )
-            if _in_quiet_hours(local_dt.hour, cfg.quiet_hours):
-                return self._hold_result(
-                    "Nudges are held during quiet hours.", recall, break_started_at
-                )
-            return self._finish_tick(sample, merged_busy, recall, break_started_at, had_input=False)
+            return self._finish_tick(
+                sample,
+                local_dt,
+                merged_busy,
+                recall=recall,
+                break_started_at=break_started_at,
+                unknown_gap=unknown_gap,
+                had_input=False,
+            )
 
-        # 2. Locked screen counts as a break (FR-004) regardless of calendar busy spans.
+        # 5. Awake portion [awake_start, now] (FR-004, FR-005, FR-006).
         if sample.locked:
-            if not st.in_break:
-                start = st.non_busy_idle_start
-                if start is None:
-                    start = min(last_input_at, prev) if prev is not None else last_input_at
-                break_started_at = start
-                if self._day_of(start) == st.day:
-                    st.breaks_today += 1
-                if st.nudge_on_screen:
-                    recall = True
-            self._reset_stretch()
-            st.in_break = True
-            st.break_started_at = break_started_at or st.break_started_at
-            st.last_tick = now
-            st.last_input_at = last_input_at
-            st.last_hold_reason = "No nudge is pending because the Mac is locked on a break."
-            return StepResult(None, recall, break_started_at, st.last_hold_reason)
-
-        # 3. Paused or quiet hours (FR-006, FR-010): no nudges, active time resets to zero.
-        if sample.paused:
-            if st.nudge_on_screen:
-                recall = True
-            self._reset_stretch()
-            st.in_break = False
-            st.break_started_at = None
-            st.non_busy_idle_seconds = 0.0
-            st.non_busy_idle_start = None
-            st.last_tick = now
-            st.last_input_at = last_input_at
-            return self._hold_result(
-                "Nudges are held while pace is paused.", recall, break_started_at
-            )
-
-        if _in_quiet_hours(local_dt.hour, cfg.quiet_hours):
-            if st.nudge_on_screen:
-                recall = True
-            self._reset_stretch()
-            st.in_break = False
-            st.break_started_at = None
-            st.non_busy_idle_seconds = 0.0
-            st.non_busy_idle_start = None
-            st.last_tick = now
-            st.last_input_at = last_input_at
-            return self._hold_result(
-                "Nudges are held during quiet hours.", recall, break_started_at
-            )
-
-        # 4. First observation ever: initialize without inventing elapsed active time.
-        if prev is None:
-            free_idle = _free_overlap(last_input_at, now, merged_busy)
-            if free_idle >= break_seconds:
-                st.in_break = True
-                st.break_started_at = _idle_start(last_input_at, now, merged_busy)
-                st.non_busy_idle_seconds = free_idle
-                st.non_busy_idle_start = st.break_started_at
+            # Locked screen counts as away time even during a meeting; break after break_minutes.
+            if st.in_break:
+                st.away_seconds += awake_dt
             else:
-                st.in_break = False
-                st.non_busy_idle_seconds = free_idle
-                st.non_busy_idle_start = last_input_at if free_idle > 0.0 else None
-            st.last_tick = now
-            st.last_input_at = last_input_at
-            return self._finish_tick(sample, merged_busy, recall, break_started_at, had_input=False)
-
-        # 5. Normal active tick [prev, now] (FR-004, FR-005, FR-006).
-        had_input = last_input_at > prev
-        if had_input:
+                if st.away_start is None:
+                    st.away_start = awake_start
+                st.away_seconds += awake_dt
+                if st.away_seconds >= break_seconds:
+                    r_now, brk_now = self._trigger_break(st.away_start)
+                    recall = recall or r_now
+                    if break_started_at is None:
+                        break_started_at = brk_now
+        elif had_input:
             if st.in_break:
                 st.in_break = False
                 st.break_started_at = None
-                st.non_busy_idle_seconds = 0.0
-                st.non_busy_idle_start = None
-                st.active_seconds += dt
-            else:
-                # FR-005: time with input inside a busy span is work, and outside is active time.
-                st.active_seconds += dt
+                st.away_seconds = 0.0
+                st.away_start = None
+            # FR-005: time with input inside a busy span is work, and outside is active time.
+            st.active_seconds += awake_dt
             trailing_free = _free_overlap(last_input_at, now, merged_busy)
-            st.non_busy_idle_seconds = trailing_free
-            st.non_busy_idle_start = last_input_at if trailing_free > 0.0 else None
+            st.away_seconds = trailing_free
+            st.away_start = last_input_at if trailing_free > 0.0 else None
         else:
             # Zero input in (prev, now]: busy seconds are neither work nor break (FR-005).
-            free_secs = _free_overlap(prev, now, merged_busy)
-            busy_secs = dt - free_secs
+            free_secs = _free_overlap(awake_start, now, merged_busy)
+            busy_secs = awake_dt - free_secs
             if st.in_break:
-                st.non_busy_idle_seconds += free_secs
+                st.away_seconds += free_secs
             else:
                 if busy_secs > 0.0:
                     # A busy span breaks continuity of non-busy idle so a break cannot stitch
                     # pre-meeting idle with post-meeting idle across a meeting.
-                    st.non_busy_idle_seconds = 0.0
-                    st.non_busy_idle_start = None
+                    st.away_seconds = 0.0
+                    st.away_start = None
                 if free_secs > 0.0:
-                    if st.non_busy_idle_start is None:
-                        st.non_busy_idle_start = _free_start_for_idle(
-                            last_input_at, prev, now, merged_busy
+                    if st.away_start is None:
+                        st.away_start = _free_start_for_idle(
+                            last_input_at, awake_start, now, merged_busy
                         )
-                    st.non_busy_idle_seconds += free_secs
+                    st.away_seconds += free_secs
 
-                if st.non_busy_idle_seconds >= break_seconds:
-                    break_started_at = st.non_busy_idle_start
-                    if break_started_at is not None and self._day_of(break_started_at) == st.day:
-                        st.breaks_today += 1
-                    if st.nudge_on_screen:
-                        recall = True
-                    self._reset_stretch()
-                    st.in_break = True
-                    st.break_started_at = break_started_at
+                if st.away_seconds >= break_seconds:
+                    r_now, brk_now = self._trigger_break(st.away_start or awake_start)
+                    recall = recall or r_now
+                    if break_started_at is None:
+                        break_started_at = brk_now
                 else:
                     # FR-006: non-busy idle below the 5-minute break threshold is still active time.
                     st.active_seconds += free_secs
 
         st.last_tick = now
         st.last_input_at = last_input_at
-        return self._finish_tick(sample, merged_busy, recall, break_started_at, had_input=had_input)
+        return self._finish_tick(
+            sample,
+            local_dt,
+            merged_busy,
+            recall=recall,
+            break_started_at=break_started_at,
+            unknown_gap=unknown_gap,
+            had_input=had_input,
+        )
 
     def _finish_tick(
         self,
         sample: Sample,
+        local_dt: datetime,
         merged_busy: tuple[BusySpan, ...],
+        *,
         recall: bool,
         break_started_at: float | None,
-        *,
+        unknown_gap: tuple[float, float] | None,
         had_input: bool,
     ) -> StepResult:
         st = self._state
         cfg = self._settings
         now = sample.now
 
+        # Paused or quiet hours (FR-006, FR-010): breaks are still noticed above, while active
+        # time resets to zero and no nudges fire.
+        if sample.paused or _in_quiet_hours(local_dt.hour, cfg.quiet_hours):
+            if st.nudge_on_screen:
+                recall = True
+            self._reset_stretch()
+            reason = (
+                "Nudges are held while pace is paused."
+                if sample.paused
+                else "Nudges are held during quiet hours."
+            )
+            st.last_hold_reason = reason
+            return StepResult(None, recall, break_started_at, reason, unknown_gap=unknown_gap)
+
         if st.in_break:
             st.last_hold_reason = "No nudge is pending because a break is in progress."
-            return StepResult(None, recall, break_started_at, st.last_hold_reason)
+            return StepResult(
+                None, recall, break_started_at, st.last_hold_reason, unknown_gap=unknown_gap
+            )
+
+        if sample.locked:
+            st.last_hold_reason = "The next nudge is held while the Mac is locked."
+            return StepResult(
+                None, recall, break_started_at, st.last_hold_reason, unknown_gap=unknown_gap
+            )
+
+        if unknown_gap is not None:
+            st.last_hold_reason = ""
+            return StepResult(
+                None, recall, break_started_at, explain(st, cfg), unknown_gap=unknown_gap
+            )
 
         active_min = st.active_seconds / 60.0
         first_due = (not st.first_fired) and active_min >= cfg.first_nudge_minutes
@@ -336,6 +365,16 @@ class PaceRules:
         st.last_hold_reason = ""
         return StepResult(decision, recall, break_started_at, _describe_decision(decision, cfg))
 
+    def _trigger_break(self, start: float) -> tuple[bool, float]:
+        st = self._state
+        recall = st.nudge_on_screen
+        if self._day_of(start) == st.day:
+            st.breaks_today += 1
+        self._reset_stretch()
+        st.in_break = True
+        st.break_started_at = start
+        return recall, start
+
     def _choose_first_action(self) -> DecisionAction:
         st = self._state
         if not self._settings.hold_back_pairs:
@@ -359,15 +398,6 @@ class PaceRules:
         st.first_delayed = False
         st.firm_delayed = False
         st.nudge_on_screen = False
-
-    def _hold_result(
-        self,
-        reason: str,
-        recall: bool,
-        break_started_at: float | None,
-    ) -> StepResult:
-        self._state.last_hold_reason = reason
-        return StepResult(None, recall, break_started_at, reason)
 
 
 def explain(state: State, settings: Settings) -> str:

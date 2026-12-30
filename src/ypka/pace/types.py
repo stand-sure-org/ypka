@@ -47,6 +47,7 @@ class Settings:
     quiet_hours: tuple[int, int] | None = (22, 7)
     hold_back_pairs: bool = False
     outcome_window_minutes: int = 10
+    max_gap_minutes: int = 3
 
     def __post_init__(self) -> None:
         if self.break_minutes < 1:
@@ -65,6 +66,8 @@ class Settings:
             raise ValueError("max_firm_per_day must be non-negative")
         if self.outcome_window_minutes < 1:
             raise ValueError("outcome_window_minutes must be at least 1")
+        if self.max_gap_minutes < 1:
+            raise ValueError("max_gap_minutes must be at least 1")
         if self.quiet_hours is not None:
             start_h, end_h = self.quiet_hours
             if not (0 <= start_h < 24 and 0 <= end_h < 24) or start_h == end_h:
@@ -80,12 +83,15 @@ class Sample:
     locked: bool = False
     busy: tuple[BusySpan, ...] | None = None
     paused: bool = False
+    slept_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.now):
             raise ValueError("now must be a finite timestamp")
         if not math.isfinite(self.idle_seconds) or self.idle_seconds < 0.0:
             raise ValueError("idle_seconds must be finite and non-negative")
+        if not math.isfinite(self.slept_seconds) or self.slept_seconds < 0.0:
+            raise ValueError("slept_seconds must be finite and non-negative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +114,7 @@ class StepResult:
     recall: bool
     break_started_at: float | None
     why: str
+    unknown_gap: tuple[float, float] | None = None
 
 
 @dataclass(slots=True)
@@ -118,8 +125,8 @@ class State:
     last_tick: float | None = None
     last_input_at: float | None = None
     active_seconds: float = 0.0
-    non_busy_idle_seconds: float = 0.0
-    non_busy_idle_start: float | None = None
+    away_seconds: float = 0.0
+    away_start: float | None = None
     in_break: bool = False
     break_started_at: float | None = None
     first_fired: bool = False
@@ -145,8 +152,8 @@ class State:
             "last_tick": self.last_tick,
             "last_input_at": self.last_input_at,
             "active_seconds": self.active_seconds,
-            "non_busy_idle_seconds": self.non_busy_idle_seconds,
-            "non_busy_idle_start": self.non_busy_idle_start,
+            "away_seconds": self.away_seconds,
+            "away_start": self.away_start,
             "in_break": self.in_break,
             "break_started_at": self.break_started_at,
             "first_fired": self.first_fired,
@@ -182,9 +189,9 @@ class State:
             day=str(data.get("day", "")),
             last_tick=_opt_float(data.get("last_tick")),
             last_input_at=_opt_float(data.get("last_input_at")),
-            active_seconds=float(data.get("active_seconds", 0.0)),
-            non_busy_idle_seconds=float(data.get("non_busy_idle_seconds", 0.0)),
-            non_busy_idle_start=_opt_float(data.get("non_busy_idle_start")),
+            active_seconds=_nonneg_float(data.get("active_seconds", 0.0), "active_seconds"),
+            away_seconds=_nonneg_float(data.get("away_seconds", 0.0), "away_seconds"),
+            away_start=_opt_float(data.get("away_start")),
             in_break=bool(data.get("in_break", False)),
             break_started_at=_opt_float(data.get("break_started_at")),
             first_fired=bool(data.get("first_fired", False)),
@@ -192,15 +199,19 @@ class State:
             first_delayed=bool(data.get("first_delayed", False)),
             firm_delayed=bool(data.get("firm_delayed", False)),
             nudge_on_screen=bool(data.get("nudge_on_screen", False)),
-            first_decisions_today=int(data.get("first_decisions_today", 0)),
-            firm_nudges_today=int(data.get("firm_nudges_today", 0)),
-            breaks_today=int(data.get("breaks_today", 0)),
+            first_decisions_today=_nonneg_int(
+                data.get("first_decisions_today", 0), "first_decisions_today"
+            ),
+            firm_nudges_today=_nonneg_int(data.get("firm_nudges_today", 0), "firm_nudges_today"),
+            breaks_today=_nonneg_int(data.get("breaks_today", 0), "breaks_today"),
             pair_next=pair_next,
             last_decision_rule=last_rule,
             last_decision_at=_opt_float(data.get("last_decision_at")),
             last_decision_action=last_action,
             last_decision_delayed=bool(data.get("last_decision_delayed", False)),
-            last_decision_active_step=int(data.get("last_decision_active_step", 0)),
+            last_decision_active_step=_nonneg_int(
+                data.get("last_decision_active_step", 0), "last_decision_active_step"
+            ),
             calendar_available=bool(data.get("calendar_available", False)),
             last_hold_reason=str(data.get("last_hold_reason", "")),
         )
@@ -212,4 +223,18 @@ def _opt_float(value: Any) -> float | None:
     out = float(value)
     if not math.isfinite(out):
         raise ValueError("state timestamp must be finite")
+    return out
+
+
+def _nonneg_float(value: Any, name: str) -> float:
+    out = float(value)
+    if not math.isfinite(out) or out < 0.0:
+        raise ValueError(f"{name} must be finite and non-negative")
+    return out
+
+
+def _nonneg_int(value: Any, name: str) -> int:
+    out = int(value)
+    if out < 0:
+        raise ValueError(f"{name} must be non-negative")
     return out

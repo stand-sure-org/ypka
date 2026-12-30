@@ -77,12 +77,34 @@ class FakeDay:
             out.append(res)
         return out
 
-    def sleep(self, minutes: int, *, wake_with_input: bool = True) -> StepResult:
+    def sleep(
+        self,
+        minutes: int,
+        *,
+        slept_minutes: int | None = None,
+        wake_with_input: bool = True,
+    ) -> StepResult:
         self.now += minutes * MIN
+        slept = (minutes if slept_minutes is None else slept_minutes) * MIN
         if wake_with_input:
             self.last_input = self.now - 5.0
         res = self.rules.step(
-            Sample(now=self.now, idle_seconds=self.now - self.last_input, busy=self.busy)
+            Sample(
+                now=self.now,
+                idle_seconds=self.now - self.last_input,
+                busy=self.busy,
+                slept_seconds=slept,
+            )
+        )
+        self.results.append(res)
+        return res
+
+    def gap(self, minutes: int, *, idle_seconds: float = 5.0) -> StepResult:
+        """Advance wall clock without sleep (stalled poll / unknown gap)."""
+        self.now += minutes * MIN
+        self.last_input = self.now - idle_seconds
+        res = self.rules.step(
+            Sample(now=self.now, idle_seconds=idle_seconds, busy=self.busy, slept_seconds=0.0)
         )
         self.results.append(res)
         return res
@@ -173,21 +195,36 @@ def test_brief_idle_under_5m_does_not_nudge_empty_chair_and_counts_on_return() -
     assert ret.decision.active_step_minutes == 50
 
 
-def test_locked_screen_and_sleep_gap_count_as_breaks_and_recall_nudges() -> None:
+def test_locked_screen_and_sleep_require_five_minutes_even_during_meeting() -> None:
     rules = PaceRules(tz=UTC)
     day = FakeDay(rules, _ts(2026, 6, 15, 9, 0))
-    day.work(50)
+    day.work(49)
+
+    # Locking for 1 minute is NOT a break (FR-004): active time stays at 49m, no break counted.
+    busy_now = (BusySpan(day.now, day.now + 30 * MIN),)
+    [brief_lock] = day.idle(1, busy=busy_now, locked=True)
+    assert brief_lock.break_started_at is None
+    assert brief_lock.decision is None
+    assert rules.state.breaks_today == 0
+    assert rules.state.active_seconds == pytest.approx(49 * MIN)
+
+    # Returning to work outside busy reaches 50m and fires the first nudge.
+    [nudge_res] = day.work(1, busy=())
+    assert nudge_res.decision is not None
+    assert nudge_res.decision.rule == "first"
     assert rules.state.nudge_on_screen is True
 
-    # Locking the Mac counts immediately as a break (even during a busy span).
-    busy_now = (BusySpan(day.now, day.now + 30 * MIN),)
-    last_in = day.last_input
-    [lock_res] = day.idle(1, busy=busy_now, locked=True)
-    assert lock_res.break_started_at == pytest.approx(last_in)
-    assert lock_res.recall is True
+    # Locking for 5 full minutes during a busy span counts as a break and recalls the nudge.
+    lock_start = day.now
+    busy_later = (BusySpan(day.now, day.now + 30 * MIN),)
+    lock_4 = day.idle(4, busy=busy_later, locked=True)
+    assert all(r.break_started_at is None and not r.recall for r in lock_4)
+    [lock_5] = day.idle(1, busy=busy_later, locked=True)
+    assert lock_5.break_started_at == pytest.approx(lock_start)
+    assert lock_5.recall is True
     assert rules.state.breaks_today == 1
 
-    # Work another 50m, then close laptop lid for 20 min and wake with fresh mouse movement.
+    # Work another 50m, then close laptop lid for 20 min of measured sleep and wake with input.
     day.work(50)
     assert rules.state.nudge_on_screen is True
     pre_sleep_input = day.last_input
@@ -197,6 +234,109 @@ def test_locked_screen_and_sleep_gap_count_as_breaks_and_recall_nudges() -> None
     assert rules.state.breaks_today == 2
     assert rules.state.in_break is False
     assert rules.state.active_seconds == 0.0
+
+    # Short measured sleep (< 5 min) does not invent a break.
+    day.work(20)
+    short_sleep = day.sleep(3, slept_minutes=2, wake_with_input=True)
+    assert short_sleep.break_started_at is None
+    assert rules.state.breaks_today == 2
+
+
+def test_awake_gap_without_sleep_is_unknown_neither_work_nor_break() -> None:
+    rules = PaceRules(tz=UTC)
+    day = FakeDay(rules, _ts(2026, 6, 15, 9, 0))
+    day.work(45)
+    pre_gap = day.now
+
+    # 16-minute stalled poll while awake (slept_seconds=0), last input 5s ago (FR-018).
+    res = day.gap(16, idle_seconds=5.0)
+    assert res.break_started_at is None
+    assert res.decision is None
+    assert res.unknown_gap == (pre_gap, day.now)
+    assert rules.state.breaks_today == 0
+    assert rules.state.in_break is False
+    assert rules.state.active_seconds == pytest.approx(45 * MIN)
+
+    # Continuing 5 minutes of work reaches 50m and nudges normally.
+    decs = _decisions(day.work(5))
+    assert len(decs) == 1
+    assert decs[0].decision is not None
+    assert decs[0].decision.rule == "first"
+
+
+def test_breaks_are_still_noticed_during_quiet_hours_and_pause() -> None:
+    # Decision at 21:51, person stops typing at 21:58, quiet hours start at 22:00 (FR-004, FR-010).
+    rules = PaceRules(Settings(quiet_hours=(22, 7)), tz=UTC)
+    day = FakeDay(rules, _ts(2026, 6, 15, 21, 1))
+    [r50] = day.work(50)[-1:]
+    assert r50.decision is not None
+    assert r50.decision.rule == "first"
+
+    day.work(7)  # 21:58
+    stopped_at = day.last_input
+    # Idle 2m until 22:00 (quiet hours begins and recalls nudge, resets active time), then 3m more.
+    idle_before_22 = day.idle(2)
+    assert idle_before_22[-1].recall is True
+    assert rules.state.active_seconds == 0.0
+    assert "quiet hours" in idle_before_22[-1].why
+
+    idle_in_quiet = day.idle(3)  # 22:03 -> 5m since 21:58
+    assert idle_in_quiet[-1].break_started_at == pytest.approx(stopped_at)
+    assert rules.state.breaks_today == 1
+    assert not _decisions(idle_in_quiet)
+
+    # Same while paused: pause at 10:01 after decision, walk away -> break still reported at 10:06.
+    rules_p = PaceRules(tz=UTC)
+    day_p = FakeDay(rules_p, _ts(2026, 6, 15, 9, 10))
+    day_p.work(50)  # 10:00 nudge
+    paused_at = day_p.last_input
+    paused_idle = day_p.idle(5, paused=True)
+    assert paused_idle[0].recall is True
+    assert rules_p.state.active_seconds == 0.0
+    assert paused_idle[-1].break_started_at == pytest.approx(paused_at)
+    assert rules_p.state.breaks_today == 1
+
+
+def test_break_minutes_one_nudges_on_steady_work_and_detects_one_minute_break() -> None:
+    rules = PaceRules(Settings(break_minutes=1, quiet_hours=None), tz=UTC)
+    day = FakeDay(rules, _ts(2026, 6, 15, 9, 0))
+
+    # 60 minutes of steady work (1-min polls with fresh input) must NOT invent breaks.
+    res_60 = day.work(60)
+    assert rules.state.breaks_today == 0
+    decs = _decisions(res_60)
+    assert len(decs) == 1
+    assert decs[0].decision is not None
+    assert decs[0].decision.rule == "first"
+
+    # Stopping input for 1 full minute now triggers a 1-minute break and recalls the nudge.
+    stopped_at = day.last_input
+    [brk] = day.idle(1)
+    assert brk.break_started_at == pytest.approx(stopped_at)
+    assert brk.recall is True
+    assert rules.state.breaks_today == 1
+
+
+def test_backward_clock_step_is_unknown_gap_and_recovers() -> None:
+    rules = PaceRules(tz=UTC)
+    day = FakeDay(rules, _ts(2026, 6, 15, 9, 0))
+    day.work(49)
+    prev = day.now
+
+    # NTP steps clock back by 3 seconds (FR-018): unknown gap, no ValueError, no lost work.
+    stepped_back = prev - 3.0
+    back_res = rules.step(Sample(now=stepped_back, idle_seconds=0.0, busy=()))
+    assert back_res.unknown_gap == (stepped_back, prev)
+    assert back_res.decision is None
+    assert back_res.break_started_at is None
+    assert rules.state.active_seconds == pytest.approx(49 * MIN)
+    assert rules.state.breaks_today == 0
+
+    # Next normal minute recovers cleanly and fires the 50m nudge.
+    next_res = rules.step(Sample(now=stepped_back + MIN, idle_seconds=0.0, busy=()))
+    assert next_res.unknown_gap is None
+    assert next_res.decision is not None
+    assert next_res.decision.rule == "first"
 
 
 def test_idle_inside_busy_span_is_neither_work_nor_break_and_does_not_stitch_breaks() -> None:
@@ -448,8 +588,14 @@ def test_why_is_always_one_sentence_and_settings_validate() -> None:
         Settings(first_nudge_minutes=50, firm_nudge_minutes=50)
     with pytest.raises(ValueError, match="quiet_hours"):
         Settings(quiet_hours=(9, 9))
-    with pytest.raises(ValueError, match="backward"):
-        rules.step(Sample(now=day.now - 10.0, idle_seconds=0.0))
+    with pytest.raises(ValueError, match="max_gap_minutes"):
+        Settings(max_gap_minutes=0)
+    with pytest.raises(ValueError, match="slept_seconds"):
+        Sample(now=day.now, idle_seconds=0.0, slept_seconds=-1.0)
+    with pytest.raises(ValueError, match="active_seconds"):
+        State.from_dict({"active_seconds": float("nan")})
+    with pytest.raises(ValueError, match="away_seconds"):
+        State.from_dict({"away_seconds": -5.0})
 
 
 def test_cold_start_idle_outside_vs_inside_meeting_and_duplicate_tick() -> None:
