@@ -299,15 +299,18 @@ def test_default_location_accepts_handwritten_settings_before_first_run(
     assert stat.S_IMODE(sfile.stat().st_mode) == 0o644
     assert load_config(default_loc).settings.first_nudge_minutes == 45
 
-    # First write adopts the directory and creates the marker.
+    # First write adopts the directory, creates the marker, and tightens settings.toml to 0600.
     with PaceStore(default_loc):
         assert (default_loc / ".ypka-pace").is_file()
         assert stat.S_IMODE(default_loc.stat().st_mode) == 0o700
+        assert stat.S_IMODE(sfile.stat().st_mode) == 0o600
 
 
-def test_forget_takes_lock_keeps_lock_and_allows_reuse(tmp_path: Path) -> None:
-    """Point 3: forget waits for/takes the lock, keeps lock + settings, deletes marker last,
-    and leaves the folder usable again."""
+def test_forget_takes_lock_keeps_marker_and_handles_ds_store(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Point 2 & 3: forget takes the lock, keeps settings, lock, and marker; a stray .DS_Store
+    dropped after forget does not lock pace out of its own folder."""
     d = tmp_path / "pace"
     cfg = PaceConfig(
         settings=Settings(first_nudge_minutes=45, firm_nudge_minutes=85),
@@ -332,21 +335,99 @@ def test_forget_takes_lock_keeps_lock_and_allows_reuse(tmp_path: Path) -> None:
         assert (d / "lock").exists()
         assert (d / ".ypka-pace").exists()
 
-    # Once unlocked, forget deletes store, logs, and marker, keeping settings and lock.
+    # Once unlocked, forget deletes store and logs, keeping settings, lock, and marker.
     assert forget(d, timeout=0.5) is True
     assert not (d / "pace.db").exists()
     assert not (d / "logs").exists()
-    assert not (d / ".ypka-pace").exists()
+    assert (d / ".ypka-pace").is_file()
     assert (d / "lock").exists()
     assert (d / "settings.toml").exists()
     assert load_config(d) == cfg
 
-    # Second forget is an idempotent no-op, and status/store accept the post-forget directory.
+    # Finder drops a .DS_Store after forget: second forget says False, status & pause still work.
+    (d / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
     assert forget(d, timeout=0.5) is False
     assert "not started yet" in status(d, now=BASE_TS, tz=UTC)
+    assert pace_cli.main(["--dir", str(d), "pause", "--minutes", "15"], now=BASE_TS, tz=UTC) == 0
+    assert "paused for 15 minutes" in capsys.readouterr().out
+
+
+def test_marker_written_atomically_once_and_empty_marker_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Marker is created atomically via os.replace, never rewritten once present, and an empty
+    marker file still counts as valid."""
+    import os
+
+    replaced: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def spy_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        replaced.append((Path(src), Path(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    d = tmp_path / "pace"
+    pace_config.ensure_pace_dir(d)
+    marker = d / ".ypka-pace"
+    assert any(dst == marker for _, dst in replaced)
+    first_stat = marker.stat()
+
+    # Subsequent write commands must not reopen or rewrite the marker.
+    replaced.clear()
+    pace_config.ensure_pace_dir(d)
+    with PaceStore(d):
+        pass
+    assert not any(dst == marker for _, dst in replaced)
+    second_stat = marker.stat()
+    assert second_stat.st_ino == first_stat.st_ino
+    assert second_stat.st_mtime_ns == first_stat.st_mtime_ns
+
+    # Even an empty marker still counts as a valid pace folder.
+    marker.write_bytes(b"")
+    assert pace_config.has_marker(d) is True
+    assert "not started yet" in status(d, now=BASE_TS, tz=UTC)
+    assert forget(d, timeout=0.5) is True
+
+
+def test_forget_preserves_off_and_wipes_all_old_bytes(tmp_path: Path) -> None:
+    """If pace was off, forget keeps it off in a fresh DB with zero old timestamps or bytes."""
+    import struct
+
+    d = tmp_path / "pace"
     with PaceStore(d) as store:
-        assert (d / ".ypka-pace").is_file()
+        store.record_decision(_decision(BASE_TS), "sent")
+        store.record_pause_day("2026-06-15", "off")
+        store.save_state(
+            State(day="2026-06-15", last_tick=BASE_TS, last_input_at=BASE_TS, active_seconds=900.0),
+            paused_until=None,
+            active_nudge_id="old-nudge",
+            off=True,
+        )
+        store.log_event("turned_off", now=BASE_TS, tz=UTC)
+
+    assert forget(d, timeout=0.5) is True
+    assert not (d / "logs").exists()
+    assert "pace: off" in status(d, now=BASE_TS + 86_400.0, tz=UTC)
+    assert "turned off" in why(d, now=BASE_TS + 86_400.0, tz=UTC).lower()
+
+    raw = (d / "pace.db").read_bytes()
+    assert b"2026-06-15" not in raw
+    assert b"old-nudge" not in raw
+    # Big-endian IEEE-754 float bytes (SQLite serializes REAL big-endian).
+    assert struct.pack(">d", BASE_TS) not in raw
+
+    with PaceStore(d) as store:
         assert store.decisions() == []
+        assert store.paused_days() == []
+        loaded = store.load_state()
+        assert loaded.off is True
+        assert loaded.state.last_tick is None
+        assert loaded.state.day == ""
+
+    # Second forget sees only off=True and no logs -> returns False, still off.
+    assert forget(d, timeout=0.5) is False
+    assert "pace: off" in status(d, now=BASE_TS + 86_400.0, tz=UTC)
 
 
 # --- Review point 4 & 10: every settings key alone + control-char escaping ------------------
@@ -520,10 +601,11 @@ def test_damaged_db_reports_unreadable_without_traceback(
     with pytest.raises(StoreUnreadable):
         why(d, now=BASE_TS, tz=UTC)
 
-    assert pace_cli.main(["--dir", str(d), "status"], now=BASE_TS, tz=UTC) == 1
-    err = capsys.readouterr().err
-    assert "cannot be read" in err
-    assert "not started yet" not in err
+    for cmd in (["status"], ["why"], ["pause"], ["resume"], ["off"]):
+        assert pace_cli.main(["--dir", str(d), *cmd], now=BASE_TS, tz=UTC) == 1
+        err = capsys.readouterr().err
+        assert "cannot be read" in err
+        assert "not started yet" not in err
 
 
 def test_log_event_rejects_freeform_strings(tmp_path: Path) -> None:

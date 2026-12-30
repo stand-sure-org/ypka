@@ -59,22 +59,12 @@ def _builtin_default_dir() -> Path:
 
 
 def has_marker(directory: Path) -> bool:
-    """True if ``directory`` carries pace's marker file (not a symlink)."""
+    """True if ``directory`` carries pace's marker file (not a symlink; empty still counts)."""
     marker = directory / MARKER_FILE
     if marker.is_symlink() or not marker.is_file():
         return False
     try:
-        return marker.read_bytes() == MARKER_BYTES
-    except OSError:
-        return False
-
-
-def _has_pace_lock(directory: Path) -> bool:
-    lock = directory / LOCK_FILE
-    if lock.is_symlink() or not lock.is_file():
-        return False
-    try:
-        return lock.read_bytes() == MARKER_BYTES
+        return marker.read_bytes() in (b"", MARKER_BYTES)
     except OSError:
         return False
 
@@ -92,16 +82,12 @@ def _existing_dir_is_pace_owned(directory: Path) -> bool:
     Accepted:
     - Has pace's ``.ypka-pace`` marker.
     - Empty directory.
-    - Post-``forget`` directory containing only pace's own ``lock`` (and optional
-      ``settings.toml``).
     - The built-in default location containing only a hand-written ``settings.toml``.
     """
     if has_marker(directory):
         return True
     entries = {p.name for p in directory.iterdir()}
     if not entries:
-        return True
-    if entries <= {LOCK_FILE, SETTINGS_FILE} and _has_pace_lock(directory):
         return True
     return entries == {SETTINGS_FILE} and _is_default_location(directory)
 
@@ -134,19 +120,39 @@ def ensure_pace_dir(directory: Path) -> None:
     if stat.S_IMODE(directory.stat().st_mode) != 0o700:
         directory.chmod(0o700)
     write_marker(directory)
+    settings_path = directory / SETTINGS_FILE
+    if (
+        settings_path.is_file()
+        and not settings_path.is_symlink()
+        and stat.S_IMODE(settings_path.stat().st_mode) != 0o600
+    ):
+        settings_path.chmod(0o600)
 
 
 def write_marker(directory: Path) -> None:
-    """Write pace's ``.ypka-pace`` marker file (0600, O_NOFOLLOW)."""
+    """Atomically write pace's ``.ypka-pace`` marker file (0600) if not already present."""
     marker = directory / MARKER_FILE
     if marker.is_symlink():
         raise ValueError("pace marker must not be a symlink")
-    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    if has_marker(directory):
+        return
+    tmp = directory / f".{MARKER_FILE}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)
         os.write(fd, MARKER_BYTES)
-    finally:
+        os.fsync(fd)
+    except Exception:
         os.close(fd)
+        if tmp.exists():
+            tmp.unlink()
+        raise
+    os.close(fd)
+    if marker.is_symlink():
+        tmp.unlink()
+        raise ValueError("pace marker must not be a symlink")
+    os.replace(tmp, marker)
+    os.chmod(marker, 0o600)
 
 
 def write_private_text(path: Path, text: str) -> None:

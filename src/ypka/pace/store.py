@@ -32,8 +32,6 @@ from typing import Literal
 
 from ypka.pace.config import (
     LOCK_FILE,
-    MARKER_BYTES,
-    MARKER_FILE,
     PaceConfig,
     assert_readable_dir,
     ensure_pace_dir,
@@ -191,12 +189,6 @@ def locked(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> Iterato
                 if time.monotonic() >= deadline:
                     raise Busy("another pace run is in progress") from None
                 time.sleep(0.02)
-        # Mark lock file as pace-owned so post-forget directories remain recognisable.
-        os.lseek(fd, 0, os.SEEK_SET)
-        if os.read(fd, len(MARKER_BYTES) + 1) != MARKER_BYTES:
-            os.lseek(fd, 0, os.SEEK_SET)
-            os.ftruncate(fd, 0)
-            os.write(fd, MARKER_BYTES)
         yield
     finally:
         os.close(fd)
@@ -210,9 +202,12 @@ def _open_private_db(directory: Path) -> sqlite3.Connection:
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     os.fchmod(fd, 0o600)
     os.close(fd)
-    db = sqlite3.connect(path)
-    db.execute("PRAGMA secure_delete = ON")
-    db.execute("PRAGMA journal_mode = DELETE")
+    try:
+        db = sqlite3.connect(path)
+        db.execute("PRAGMA secure_delete = ON")
+        db.execute("PRAGMA journal_mode = DELETE")
+    except sqlite3.Error:
+        raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
     return db
 
 
@@ -252,8 +247,12 @@ class PaceStore:
     def __init__(self, directory: Path) -> None:
         self._dir = directory
         self._db = _open_private_db(directory)
-        with self._db:
-            self._db.executescript(SCHEMA)
+        try:
+            with self._db:
+                self._db.executescript(SCHEMA)
+        except sqlite3.Error:
+            self._db.close()
+            raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
 
     def __enter__(self) -> PaceStore:
         return self
@@ -649,12 +648,56 @@ def _expire_logs(directory: Path, cutoff_day: str) -> int:
     return removed
 
 
-def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
-    """Immediately delete pace's store and logs while keeping ``settings.toml`` and ``lock``.
+def _peek_off_and_has_data(directory: Path) -> tuple[bool, bool]:
+    """Return ``(is_off, has_data_to_forget)`` before unlinking ``pace.db``."""
+    db_path = directory / DB_NAME
+    if db_path.is_symlink() or not db_path.is_file():
+        return False, False
+    try:
+        db = _open_readonly_db(directory)
+    except StoreUnreadable:
+        return False, True
+    if db is None:
+        return False, False
+    try:
+        row = db.execute(
+            "SELECT day, last_tick, last_input_at, active_seconds, away_seconds,"
+            " paused_until, active_nudge_id, off"
+            " FROM current_state WHERE id = 1"
+        ).fetchone()
+        dec_count = db.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+        pause_count = db.execute("SELECT COUNT(*) FROM paused_days").fetchone()[0]
+    except sqlite3.Error:
+        return False, True
+    finally:
+        db.close()
 
-    Refuses any non-pace directory (missing ``.ypka-pace`` marker). Takes the lock so an active
-    store cannot be unlinked out from under another command, and deletes the marker last so an
-    interrupted ``forget`` can be re-run safely (FR-016).
+    if row is None:
+        return False, True
+    day, last_tick, last_input, active_s, away_s, paused_until, nudge_id, off_flag = row
+    is_off = bool(off_flag)
+    only_off = (
+        is_off
+        and dec_count == 0
+        and pause_count == 0
+        and day == ""
+        and last_tick is None
+        and last_input is None
+        and active_s == 0.0
+        and away_s == 0.0
+        and paused_until is None
+        and nudge_id is None
+    )
+    return is_off, not only_off
+
+
+def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
+    """Immediately delete pace's store and logs while keeping ``settings.toml``, ``lock``, and
+    the ``.ypka-pace`` marker.
+
+    If pace was turned off, a fresh empty store is recreated with ``off = True`` only (no old
+    timestamps or records remain). Refuses any non-pace directory (missing ``.ypka-pace`` marker)
+    and takes the lock first. Returns ``False`` when nothing remains to delete (FR-016).
     """
     if directory.is_symlink():
         raise ValueError("pace directory must not be a symlink")
@@ -667,20 +710,24 @@ def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
         return False
 
     with locked(directory, timeout=timeout):
-        removed = False
-        for name in (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", f"{DB_NAME}-journal"):
-            if _unlink_regular(directory / name):
-                removed = True
+        was_off, db_has_data = _peek_off_and_has_data(directory)
+        logs_removed = False
         logs_dir = directory / LOGS_DIR
         if logs_dir.is_dir() and not logs_dir.is_symlink():
             for entry in sorted(logs_dir.iterdir()):
                 if _is_pace_log(entry) and _unlink_regular(entry):
-                    removed = True
+                    logs_removed = True
             if not any(logs_dir.iterdir()):
                 logs_dir.rmdir()
-        # Delete the marker last while still holding the lock.
-        if _unlink_regular(directory / MARKER_FILE):
-            removed = True
+        if not db_has_data and not logs_removed:
+            return False
+        removed = logs_removed
+        for name in (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", f"{DB_NAME}-journal"):
+            if _unlink_regular(directory / name):
+                removed = True
+        if was_off:
+            with PaceStore(directory) as fresh:
+                fresh.save_state(State(), paused_until=None, active_nudge_id=None, off=True)
         return removed
 
 
