@@ -1,18 +1,19 @@
 # Plan: pace
 
-**Version:** 0.2 (after one round of independent review)
+**Version:** 0.3 (P0 and P2 to P4 done)
 **Date:** 2026-12-30
-**Changes:** v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
+**Changes:** v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
 
 | Step | Work | Who | Reviews | Points | Needs | Done when |
 |---|---|---|---|---|---|---|
-| P0 | Checks for the rules that must not be broken (below) | claude.seesaw | gemini.seesaw, who also writes the planted examples | 3 | - | Each check fails on a planted example |
-| P1 | Feasibility: idle time from launchd, locked, and with an agent at the mouse; calendar access | claude.ypka | gemini.ypka | 3 | - | SPEC's "not known yet" is answered |
-| P2 | The rules, on invented days | gemini.ypka | claude.ypka | 5 | P1 | FR-004 to FR-012 are tested with a fake clock |
-| P3 | Showing and recalling a nudge, both ways | claude.ypka | gemini.ypka | 3 | - | FR-013 and FR-014 are tested; a dog comes and is recalled |
-| P4 | Store, `status`, `why`, `forget` | gemini.seesaw; claude.ypka commits it | claude.seesaw | 3 | P2 | FR-015 to FR-017 are tested |
-| P5 | Install for the owner, one week of breaks | claude.ypka | gemini.seesaw | 2 | P0 to P4, the owner's yes | A week without a wrong nudge that a rule should have stopped |
-| P6 | H1's test | gemini.ypka | claude.seesaw | 5 | P5, Q1 | NFR-002 is answered once |
+| P0, **done** | Checks for the rules that must not be broken (below) | claude.seesaw | gemini.seesaw, who also writes the planted examples | 3 | - | Each check fails on a planted example |
+| P1 | Feasibility: idle time from launchd, locked, and with an agent at the mouse; calendar access; whether D18 is any use | claude.ypka | gemini.ypka | 3 | - | SPEC's "not known yet" is answered |
+| P2, **done** | The rules, on invented days | gemini.ypka | claude.ypka | 5 | P1 | FR-004 to FR-012 are tested with a fake clock |
+| P3, **done** | Showing and recalling a nudge, both ways | claude.seesaw | gemini.ypka | 3 | - | FR-013 and FR-014 are tested; a dog comes and is recalled |
+| P4, **done** | Store, `status`, `why`, `forget` | gemini.seesaw; claude.ypka commits it | claude.seesaw | 3 | P2 | FR-015 to FR-017 are tested |
+| P3b | The loop that ties them together | claude.ypka | gemini.ypka | 5 | P1, P3, P4 | FR-020 is tested, with a pause, `off` and `forget` in the middle of a round |
+| P5 | Install for the owner, one week of breaks | claude.ypka | gemini.seesaw | 2 | P0 to P4 with P3b, the owner's yes | A week without a wrong nudge that a rule should have stopped |
+| P6 | H1's test | gemini.ypka | claude.seesaw | 5 | P5, D16 | NFR-002 is answered once |
 
 ## What we do differently from email
 After the email work, the owner asked us to try changes to how we work and see whether they help. Each has a sign that
@@ -39,13 +40,13 @@ changed without the owner's yes.
 **Did it help?** The same numbers for both efforts. claude.seesaw took email's column from records and from what
 the four of us remember, before P0 started. It is one effort against another with different work, so it describes and proves nothing.
 
-| Number | Email | Pace |
+| Number | Email | Pace, so far |
 |---|---|---|
-| Times the owner had to do or say something, unplanned, to get work moving or put right (the main one) | at least 2 | |
-| Questions the owner got twice | at least 1 | |
-| Longest wait for a review | about 50 minutes | |
-| Pull requests replaced | 2 | |
-| Rules broken after a push | 2 | |
+| Times the owner had to do or say something, unplanned, to get work moving or put right (the main one) | at least 2 | 0 |
+| Questions the owner got twice | at least 1 | 0 |
+| Longest wait for a review | about 50 minutes | not measured yet |
+| Pull requests replaced | 2 | 0 |
+| Rules broken after a push | 2 | 1: compiled files that held a local folder path, before the checks were in place |
 
 "At least", because nobody was counting during email. For pace, each case is written down when it happens, so pace may
-look worse only because we count.
+look worse only because we count. Not a rule of the list above, but noted: one commit was pushed with a failing test.

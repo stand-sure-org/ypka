@@ -1,8 +1,8 @@
 # Decision: pace, a module that knows when to nudge
 
-**Version:** 0.2 (after one round of independent review)
+**Version:** 0.3 (the owner's answers)
 **Date:** 2026-12-30
-**Changes:** v0.2: D13 to D15, D8 and D9 made exact, Q1 changed to one in two, Q3 added (`reviews/delphi-2026-12-30.md`). v0.1: first version, from the owner's brief of 2026-12-30.
+**Changes:** v0.3: Q1 to Q3 answered, as D16 to D18; D11 follows D17. v0.2: D13 to D15, D8 and D9 made exact, Q1 changed to one in two, Q3 added (`reviews/delphi-2026-12-30.md`). v0.1: first version, from the owner's brief of 2026-12-30.
 
 ## Use case
 Someone who works at a Mac forgets to take breaks, to eat, and to stop. Pace notices from how the Mac is used and
@@ -34,6 +34,9 @@ Two hypotheses, either of which may be false:
 | D13 | **Score by what was decided, not by what was seen.** NudgeHound does not say through its folder whether a nudge appeared. Comparing "chose to nudge" with "chose to hold back" is fair without knowing. | Agents, proposed |
 | D14 | **Keep little, and not for long.** Even without content, a log of breaks shows when someone works, sleeps and is away. | Agents, proposed |
 | D15 | **One dog per nudge.** NudgeHound's habit of coming back is turned off for pace's nudges. | Agents, proposed |
+| D16 | **One nudge in two may be held back at random** while H1 is tested, for up to 12 weeks. | Owner, 2026-12-30 (Q1) |
+| D17 | **Pace may replace any of the older reminders.** None is protected and none has to go; D11 says when. | Owner, 2026-12-30 (Q2) |
+| D18 | **It may read, as a yes or no, whether something keeps the display awake.** Never by which app. A tool that keeps a Mac awake can make this "yes" all day, so it never decides anything alone, and it is dropped if P1 finds that it tells us nothing. | Owner, 2026-12-30 (Q3); the limits are the agents' |
 
 "Proposed" means open to the group now and to the owner's veto always.
 
@@ -50,8 +53,9 @@ Two hypotheses, either of which may be false:
 - **Let a language model decide each time.** Rejected: slow, costly, and nobody could say why it nudged.
 
 ## Questions for the owner
+All three were answered on 2026-12-30: D16, D17 and D18. Still to be asked: a yes to install it (P5).
 
-| ID | Question | Until answered |
+| ID | Question | Until it was answered |
 |---|---|---|
 | Q1 | May pace hold back some nudges at random, one in two, so that H1 can be tested? It would take up to 12 weeks | None is held back, and H1 is not tested |
 | Q2 | Which older reminders should stop when pace replaces them? | They keep running and pace does not cover their subject |
