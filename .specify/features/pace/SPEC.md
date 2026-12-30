@@ -1,8 +1,8 @@
 # Spec: pace
 
-**Version:** 0.2 (after one round of independent review)
+**Version:** 0.3 (from the review of P2)
 **Date:** 2026-12-30
-**Changes:** v0.2: from DECISION 0.2. NFR-002 has a new design, because the first could not detect its own bar; retention is 14 days, not 90; meetings, pauses and caps are made exact; a list of what may be published (`reviews/delphi-2026-12-30.md`). v0.1: first version, from DECISION 0.1. Breaks only (D5).
+**Changes:** v0.3: what a locked screen, a gap between looks and a break that begins just before a nudge count as, all before any real use (FR-004, FR-008, FR-015, FR-018, NFR-001). v0.2: from DECISION 0.2. NFR-002 has a new design, because the first could not detect its own bar; retention is 14 days, not 90; meetings, pauses and caps are made exact; a list of what may be published (`reviews/delphi-2026-12-30.md`). v0.1: first version, from DECISION 0.1. Breaks only (D5).
 
 ## What it reads
 
@@ -16,15 +16,16 @@
 
 | ID | Requirement | Source |
 |---|---|---|
-| FR-004 | A **break** is 5 minutes or more without input. A sleeping or locked Mac counts as a break. Its start is the last input, not the minute it was noticed. | D7 |
-| FR-005 | Time without input inside a busy span is neither work nor a break: the person may be talking or watching. Time with input inside it is work. | D3 |
+| FR-004 | A **break** is 5 minutes or more without input. A locked or sleeping Mac is time without input, also inside a busy span, so it is a break after 5 minutes and not at once. A break starts at the last input, not at the minute it was noticed. Breaks are noticed in quiet hours and while paused too. | D7 |
+| FR-005 | Time without input inside a busy span, on a Mac that is neither locked nor asleep, is neither work nor a break: the person may be talking or watching. Time with input inside it is work. | D3 |
 | FR-006 | **Active time** is the time since the last break ended, less what FR-005 leaves out. It starts from zero after a pause or quiet hours. | D7 |
 | FR-007 | Suggest a break at 50 minutes of active time, and more firmly at 90. The 90-minute nudge comes whether or not the first was held back. | D5 |
-| FR-008 | Hold a nudge while a busy span runs, for 5 minutes after it, and when one starts within 15 minutes. A delayed nudge keeps its rule and is marked as delayed. | D3 |
+| FR-008 | Hold a nudge while a busy span runs, for 5 minutes after it, and when one starts within 15 minutes. A delayed nudge keeps its rule and is marked as delayed. No nudge comes in a minute without input: the chair may be empty. | D3 |
 | FR-009 | Drop a nudge once a break has started, and recall it if it is on screen. | D7 |
 | FR-010 | At most 6 decisions a day at 50 minutes, counted alike whether shown or held back, and at most 3 nudges at 90. None in quiet hours, none while paused. | D5 |
 | FR-011 | Every number above is a setting with that default. | D2 |
 | FR-012 | `why` says in one sentence which rule caused the last nudge, or what holds the next one. | D6 |
+| FR-018 | A gap of more than 3 minutes between two looks that sleep does not explain, or a clock that went back, is **unknown**: neither work nor a break. Sleep is measured, never guessed from a gap. | D7 |
 
 ## How it nudges
 
@@ -37,7 +38,7 @@
 
 | ID | Requirement | Source |
 |---|---|---|
-| FR-015 | For each decision: time, rule, `sent`, `held back` or `failed`, delayed or not, active time in steps of 10 minutes, breaks so far that day, and when the next break began. Besides that: the dates it was paused or off, and one row of current state that is overwritten. Nothing else, and no log of single minutes. | D4, D7, D14 |
+| FR-015 | For each decision: time, rule, `sent`, `held back` or `failed`, delayed or not, active time in steps of 10 minutes, breaks so far that day, and when the next break began, or that this is unknown. Besides that: the dates it was paused or off, and one row of current state that is overwritten. Nothing else, and no log of single minutes. | D4, D7, D14 |
 | FR-016 | Store, log and settings are readable by the owner only (0600, in a 0700 directory that is not synced). Rows and logs are overwritten and deleted after 14 days; while H1 is tested, 2 weeks after it is scored. `forget` deletes all but the settings, at once. | D3, D14 |
 | FR-017 | The module opens no network socket and starts no network tool, loopback included. A test proves it. | D3 |
 
@@ -45,7 +46,7 @@
 
 | ID | Requirement | Source |
 |---|---|---|
-| NFR-001 | **Outcome:** a break begins within 10 minutes of the decision. `sent` and `held back` are scored alike; `failed` counts as `sent` (D13). A decision is known 15 minutes after it. | D7, D13 |
+| NFR-001 | **Outcome:** a break begins within 10 minutes of the decision. A break counts if it completes after the decision, even if its last input came just before: whether the person stays away is settled after the nudge. `sent` and `held back` are scored alike; `failed` counts as `sent` (D13). A decision is known 15 minutes after it. If an unknown gap (FR-018) falls in that time and no break was seen, its outcome is unknown and it is left out. The number left out on each side is compared, on this Mac only: if they differ much, the result is not trusted. | D7, D13 |
 | NFR-002 | **H1:** needs Q1. The 50-minute decisions of a day are taken in pairs, and one of each pair, at random, is held back. An unpaired last decision of a day is kept in scoring: the difference is the overall share for `sent` less that for `held back`. Scored once, at 180 decisions (30 days or more, by FR-010), or at 12 weeks. **Shown** if the 95% interval of the difference (resampling whole days) is above zero; **refuted** if all of it is below 10 points; else **not shown**. It can find a gain of about 20 points, not of 10. If the first week shows that 180 cannot be reached in 12 weeks, H1 is dropped before it starts. | Q1 |
 | NFR-003 | **H2:** is not started unless H1 is shown. Its bar and how long its data is kept are written before the learner sees an outcome. It must predict the gain from a nudge, not only a break that would have come anyway. With so few values kept (D14) and so few decisions a day, it may stay untested even if H1 is shown; then it is closed, and no more is kept for its sake. | D6, D14 |
 | NFR-004 | **Annoyance:** if the owner pauses or turns it off on 3 days of any 7, stop and ask. | D5 |
