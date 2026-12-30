@@ -68,22 +68,52 @@ def test_only_safe_stdlib_and_self_imports() -> None:
                 )
 
 
+def _starts_only_osascript(source: str) -> bool:
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] in {"subprocess", "os"}:
+            return False
+        if isinstance(n, ast.Import) and any(a.name == "subprocess" and a.asname for a in n.names):
+            return False
+    names = [n for n in nodes if isinstance(n, ast.Name) and n.id == "subprocess"]
+    uses = [n for n in nodes if isinstance(n, ast.Attribute) and n.value in names]
+    if len(uses) != len(names) or {u.attr for u in uses} - {"run", "DEVNULL", "SubprocessError"}:
+        return False  # also catches ``sp = subprocess``
+    runs = [n for n in nodes if isinstance(n, ast.Call) and n.func in uses]
+    if len(runs) != 1 or len([u for u in uses if u.attr == "run"]) != 1:
+        return False
+    keywords = {k.arg for k in runs[0].keywords}
+    args = runs[0].args
+    return (
+        keywords <= {"check", "timeout", "stdout", "stderr"}
+        and len(args) == 1
+        and isinstance(args[0], ast.List)
+        and isinstance(args[0].elts[0], ast.Constant)
+        and args[0].elts[0].value == "/usr/bin/osascript"
+    )
+
+
 def test_nudge_starts_only_apples_notification_tool() -> None:
-    tree = ast.parse((PACE_DIR / "nudge.py").read_text())
-    uses = [
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Attribute)
-        and isinstance(n.value, ast.Name)
-        and n.value.id == "subprocess"
-    ]
-    assert {u.attr for u in uses} == {"run", "DEVNULL", "SubprocessError"}
-    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.func in uses]
-    assert len(runs) == 1
-    command = runs[0].args[0]
-    assert isinstance(command, ast.List)
-    assert ast.literal_eval(command.elts[0]) == "/usr/bin/osascript"
-    assert not any(k.arg == "shell" for k in runs[0].keywords)
+    assert _starts_only_osascript((PACE_DIR / "nudge.py").read_text())
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from subprocess import Popen",
+        "import subprocess as sp",
+        "import subprocess\nsp = subprocess\nsp.run(['x'])",
+        "import subprocess\nr = subprocess.run\nr(['x'])",
+        "import subprocess\nsubprocess.run(['/usr/bin/osascript'], executable='x')",
+        "import subprocess\nsubprocess.run(['/usr/bin/osascript'], **more)",
+        "import subprocess\nsubprocess.run(['/usr/bin/osascript'], shell=True)",
+        "import subprocess\nsubprocess.run(['/usr/bin/nc'])",
+        "from os import system",
+    ],
+)
+def test_the_exception_cannot_be_stretched(source: str) -> None:
+    assert not _starts_only_osascript(source)
 
 
 def test_busy_span_has_only_start_and_end_fields() -> None:

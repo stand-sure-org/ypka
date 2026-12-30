@@ -6,11 +6,12 @@ import json
 import socket
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from ypka.pace.nudge import FILE_NAME, DropFolder, MacNotification, new_id, pick
+from ypka.pace.nudge import DropFolder, MacNotification, file_name, new_id, pick
 
 
 class Hound:
@@ -24,7 +25,7 @@ class Hound:
             (inbox / name).mkdir(parents=True)
 
     def __call__(self, _seconds: float) -> None:
-        for file in self.inbox.glob("*.json"):
+        for file in sorted(self.inbox.glob("*.json")):
             self.seen.append(json.loads(file.read_text()))
             self.modes.append(stat.S_IMODE(file.stat().st_mode))
             file.replace(self.inbox / self.answer / file.name)
@@ -70,10 +71,54 @@ def test_a_nudge_nobody_picks_up_failed_and_cannot_come_late(tmp_path: Path) -> 
     assert 2.0 <= sum(waits) <= 5.0
 
 
-def test_an_old_file_in_done_does_not_count_as_picked_up(tmp_path: Path) -> None:
-    (tmp_path / "drop" / "done").mkdir(parents=True)
-    (tmp_path / "drop" / "done" / FILE_NAME).write_text("{}")
+def test_a_recall_during_a_show_is_not_lost_and_comes_after_it(tmp_path: Path) -> None:
+    """`pause` in another process recalls while the loop still waits for its nudge."""
+    hound = Hound(tmp_path / "drop")
+    recalled: list[bool] = []
+
+    def meanwhile(seconds: float) -> None:
+        if not recalled:
+            recalled.append(False)
+            recalled[0] = DropFolder(tmp_path / "drop", wait=hound).recall("a1")
+        hound(seconds)
+
+    assert DropFolder(tmp_path / "drop", wait=meanwhile).show("first", "a1") is True
+    assert recalled == [True]
+    assert [("kind" in s, "recall" in s) for s in hound.seen] == [(True, False), (False, True)]
+    assert files(tmp_path / "drop") == []
+
+
+def test_names_sort_by_time_and_differ() -> None:
+    names = [file_name() for _ in range(50)]
+    assert names == sorted(names)
+    assert len(set(names)) == 50
+
+
+def test_what_a_killed_run_left_is_swept_and_nothing_else(tmp_path: Path) -> None:
+    """In the inbox it would be a late dog, in ``done`` a trace of a nudge."""
+    hound = Hound(tmp_path / "drop")
+    old, new = file_name(now_ns=time.time_ns() - 61 * 10**9), file_name()
+    theirs = ["ypka-pace-notes.json", f"x{old}", "a.txt"]
+    for name in (old, new, *theirs):
+        (tmp_path / "drop" / "done" / name).write_text("{}")
+    (tmp_path / "drop" / old).write_text('{"kind":"break"}')
+    (tmp_path / "drop" / f"{old}.tmp").write_text("{")
+    assert DropFolder(tmp_path / "drop", wait=hound).show("first", "a1") is True
+    assert [s["id"] for s in hound.seen] == ["a1"]
+    assert files(tmp_path / "drop") == sorted([new, *theirs])
+
+
+def test_a_write_that_breaks_off_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "drop").mkdir()
+
+    def broken(*_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", broken)
     assert DropFolder(tmp_path / "drop", wait=lambda _s: None).show("first", "a1") is False
+    assert files(tmp_path / "drop") == []
 
 
 def test_a_file_picked_up_in_the_last_moment_counts(tmp_path: Path) -> None:
@@ -93,14 +138,6 @@ def test_a_missing_folder_failed(tmp_path: Path) -> None:
     assert nudger.show("first", "a1") is False
     assert nudger.recall("a1") is False
     assert not (tmp_path / "none").exists()
-
-
-def test_a_link_in_place_of_the_file_is_not_written_through(tmp_path: Path) -> None:
-    hound = Hound(tmp_path / "drop")
-    (tmp_path / "theirs").write_text("keep")
-    (tmp_path / "drop" / f"{FILE_NAME}.tmp").symlink_to(tmp_path / "theirs")
-    DropFolder(tmp_path / "drop", wait=hound).show("first", "a1")
-    assert (tmp_path / "theirs").read_text() == "keep"
 
 
 def test_a_notification_runs_apples_own_tool_with_a_fixed_text(
