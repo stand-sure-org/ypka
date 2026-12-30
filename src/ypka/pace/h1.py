@@ -47,6 +47,7 @@ from ypka.pace.store import (
     ANNOYANCE_THRESHOLD_DAYS,
     ANNOYANCE_WINDOW_DAYS,
     DB_NAME,
+    H1_UNSCORED_GRACE_DAYS,
     SECONDS_PER_DAY,
     PaceStore,
     PauseKind,
@@ -401,6 +402,52 @@ def evaluate_h1(
     if require_ready and not progress.ready:
         raise H1NotReady(f"H1 is not ready to score: {progress.reason}")
 
+    # Past the 4-week post-horizon scoring window (16 weeks from start): rows may have expired,
+    # so close as "not shown" without computing from leftover rows (SPEC 0.7 / FR-016).
+    if (
+        started_at is not None
+        and now >= started_at + (horizon_days + H1_UNSCORED_GRACE_DAYS) * SECONDS_PER_DAY
+    ):
+        scoped_pauses = _scope_pauses(
+            paused_days,
+            started_at=started_at,
+            cutoff_time=None,
+            horizon_days=horizon_days,
+            now=now,
+            tz=tz,
+        )
+        public = PublicH1Summary(
+            outcome="not shown",
+            lift_points=None,
+            ci_low_points=None,
+            ci_high_points=None,
+            stopped_by_nfr004=any_annoyance_stop(scoped_pauses),
+        )
+        return LocalH1Report(
+            public=public,
+            raw_outcome="not shown",
+            trusted=True,
+            sufficient_sample=False,
+            unknown_balance_p=1.0,
+            sent_known=0,
+            sent_breaks=0,
+            sent_failed=0,
+            sent_unknown=0,
+            held_known=0,
+            held_breaks=0,
+            held_unknown=0,
+            pending=0,
+            firm_ignored=0,
+            excess_ignored=0,
+            days=0,
+            elapsed_days=progress.elapsed_days,
+            pairing_imbalanced_days=0,
+            warnings=(
+                "H1 passed the 4-week post-horizon scoring window (16 weeks from start); "
+                "closed as 'not shown' without computing from remaining rows (FR-016).",
+            ),
+        )
+
     first, firm_ignored = _window_decisions(
         decisions, started_at=started_at, horizon_days=horizon_days
     )
@@ -695,12 +742,18 @@ def _read_h1_result_readonly(directory: Path) -> PublicH1Summary | None:
     except sqlite3.Error:
         raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
     try:
+        has_table = (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'h1_result'"
+            ).fetchone()
+            is not None
+        )
+        if not has_table:
+            return None
         row = db.execute(
             "SELECT outcome, lift_points, ci_low_points, ci_high_points, stopped_by_nfr004"
             " FROM h1_result WHERE id = 1"
         ).fetchone()
-    except sqlite3.OperationalError:
-        return None  # older store created before h1_result table existed
     except sqlite3.Error:
         raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
     finally:
@@ -770,7 +823,19 @@ def score_h1_once(
             raise H1NotStarted("H1 has not been started (h1_active and h1_started_at required)")
 
         with PaceStore(directory) as store:
-            if store.load_h1_result() is not None:
+            existing = store.load_h1_result()
+            if existing is not None:
+                # Repair settings if a prior run crashed between writing h1_result and settings.
+                _, existing_scored_at = existing
+                repaired = PaceConfig(
+                    settings=dataclasses.replace(config.settings, hold_back_pairs=False),
+                    excluded_calendars=config.excluded_calendars,
+                    retention_days=config.retention_days,
+                    h1_active=config.h1_active,
+                    h1_started_at=config.h1_started_at,
+                    h1_scored_at=existing_scored_at,
+                )
+                save_config(directory, repaired)
                 raise H1AlreadyScored("H1 has already been scored once (NFR-002)")
             decisions = store.decisions(since=config.h1_started_at)
             paused_days = store.paused_days()

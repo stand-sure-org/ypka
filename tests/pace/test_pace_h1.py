@@ -25,6 +25,7 @@ from ypka.pace import (
     Sample,
     Settings,
     StoredDecision,
+    StoreUnreadable,
     any_annoyance_stop,
     check_first_week_feasibility,
     classify_outcome,
@@ -212,11 +213,156 @@ def test_crash_between_h1_result_write_and_settings_still_blocks_second_scoring(
     with pytest.raises(OSError, match="power lost"):
         score_h1_once(pace_dir, now=score_now, tz=UTC, n_resamples=500)
 
-    # h1_scored_at is still None, yet h1_result exists -> replay works and re-scoring fails.
+    # h1_scored_at is still None, yet h1_result exists -> replay works, status does NOT ask to
+    # score, loop stops holding back & repairs settings, and score_h1_once repairs & refuses.
     assert load_config(pace_dir).h1_scored_at is None
     assert evaluate_store(pace_dir).outcome == "shown"
+    assert "please score it" not in status(pace_dir, now=t0 + 91 * DAY_S, tz=UTC)
+
+    # Restore save_config so repair can persist settings.
+    monkeypatch.undo()
     with pytest.raises(H1AlreadyScored):
         score_h1_once(pace_dir, now=score_now + 60.0, tz=UTC, n_resamples=500)
+    repaired_cfg = load_config(pace_dir)
+    assert repaired_cfg.h1_scored_at == pytest.approx(score_now)
+    assert repaired_cfg.settings.hold_back_pairs is False
+
+    # Also verify loop.round() itself repairs settings and stops holding back after such a crash.
+    save_config(
+        pace_dir,
+        PaceConfig(
+            settings=Settings(hold_back_pairs=True, quiet_hours=None),
+            h1_active=True,
+            h1_started_at=t0,
+            h1_scored_at=None,
+        ),
+    )
+
+    class _ActiveSignals:
+        def idle_seconds(self) -> float:
+            return 0.0
+
+        def is_locked(self) -> bool:
+            return False
+
+        def slept_since_last_look(self) -> float:
+            return 0.0
+
+        def busy(self, now: float) -> tuple[BusySpan, ...] | None:
+            return None
+
+    class _FakeNudger:
+        def __init__(self) -> None:
+            self.shown: list[str] = []
+
+        def show(self, rule: str, nudge_id: str) -> bool:
+            self.shown.append(rule)
+            return True
+
+        def recall(self, nudge_id: str) -> bool:
+            return True
+
+    nudger = _FakeNudger()
+    loop = Loop(
+        pace_dir,
+        _ActiveSignals(),
+        nudger=lambda: nudger,  # type: ignore[arg-type,return-value]
+        tz=UTC,
+        coin=lambda: False,
+    )
+    run_at = t0 + 41 * DAY_S
+    for i in range(51):
+        loop.round(run_at + i * MIN_S)
+    assert nudger.shown == ["first"]
+    assert load_config(pace_dir).h1_scored_at == pytest.approx(score_now)
+    assert load_config(pace_dir).settings.hold_back_pairs is False
+
+
+def test_locked_database_raises_store_unreadable_not_deleted(tmp_path: Path) -> None:
+    """Review 3 item 1: database lock OperationalError must raise StoreUnreadable, not Deleted."""
+    import sqlite3
+
+    pace_dir = tmp_path / "pace"
+    t0 = BASE_DT.timestamp()
+    start_h1(pace_dir, now=t0)
+    study = _make_paired_study(days=36, per_day=5, p_sent=0.70, p_held=0.35, seed=23, start_ts=t0)
+    with PaceStore(pace_dir) as store:
+        for d in study:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+    score_h1_once(pace_dir, now=t0 + 40 * DAY_S, tz=UTC, n_resamples=500)
+
+    # Hold an exclusive write transaction on pace.db from another connection.
+    locker = sqlite3.connect(pace_dir / "pace.db")
+    try:
+        locker.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(StoreUnreadable):
+            evaluate_store(pace_dir)
+    finally:
+        locker.rollback()
+        locker.close()
+
+
+def test_scoring_after_week_16_with_leftover_rows_always_closes_not_shown(
+    tmp_path: Path,
+) -> None:
+    """Review 3 item 3: at >= 16w, score_h1_once stores 'not shown' without computing leftovers."""
+    pace_dir = tmp_path / "pace"
+    t0 = BASE_DT.timestamp()
+    save_config(
+        pace_dir,
+        PaceConfig(
+            settings=Settings(hold_back_pairs=True),
+            retention_days=100,
+            h1_active=True,
+            h1_started_at=t0,
+        ),
+    )
+    # 28 days x 6 decisions = 168 decisions with strong +60pp lift, still in DB due to 100d cap.
+    study = _make_paired_study(days=28, per_day=6, p_sent=0.85, p_held=0.20, seed=29, start_ts=t0)
+    with PaceStore(pace_dir) as store:
+        for d in study:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+
+    # At week 16 (112 days from start), leftover rows must NOT produce "shown, +65".
+    at_16w = t0 + 112 * DAY_S
+    report = score_h1_once(pace_dir, now=at_16w, tz=UTC, n_resamples=500)
+    assert report.public.outcome == "not shown"
+    assert report.public.lift_points is None
+    assert report.public.ci_low_points is None
+    assert report.public.ci_high_points is None
+    assert evaluate_store(pace_dir) == report.public
+
+
+def test_h1_active_without_h1_started_at_does_not_keep_rows_forever(tmp_path: Path) -> None:
+    """Review 3 item 4: h1_active=True with no h1_started_at uses normal retention."""
+    pace_dir = tmp_path / "pace"
+    t0 = BASE_DT.timestamp()
+    cfg = PaceConfig(h1_active=True, h1_started_at=None, h1_scored_at=None, retention_days=14)
+    save_config(pace_dir, cfg)
+    with PaceStore(pace_dir) as store:
+        for i in range(5):
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (t0 + i * DAY_S, "first", "sent", 0, 50, 0, None, 0),
+            )
+        store._db.commit()
+        deleted, _ = store.expire(t0 + 30 * DAY_S, config=cfg, tz=UTC)
+        assert deleted == 5
+        assert store.decisions() == []
 
 
 @pytest.mark.parametrize(

@@ -667,7 +667,7 @@ class PaceStore:
 
 
 def _retention_cutoff(now: float, config: PaceConfig) -> float | None:
-    if config.h1_active:
+    if config.h1_active and (config.h1_started_at is not None or config.h1_scored_at is not None):
         deadlines: list[float] = []
         if config.h1_scored_at is not None:
             deadlines.append(config.h1_scored_at + H1_POST_SCORE_RETENTION_DAYS * SECONDS_PER_DAY)
@@ -675,7 +675,7 @@ def _retention_cutoff(now: float, config: PaceConfig) -> float | None:
             deadlines.append(
                 config.h1_started_at + H1_HORIZON_SECONDS + H1_UNSCORED_GRACE_DAYS * SECONDS_PER_DAY
             )
-        if not deadlines or now < min(deadlines):
+        if now < min(deadlines):
             return None
     return now - config.retention_days * SECONDS_PER_DAY
 
@@ -817,7 +817,7 @@ def _open_readonly_db(directory: Path) -> sqlite3.Connection | None:
 
 def _read_snapshot(
     directory: Path,
-) -> tuple[StoredState, StoredDecision | None, list[tuple[str, PauseKind]]] | None:
+) -> tuple[StoredState, StoredDecision | None, list[tuple[str, PauseKind]], float | None] | None:
     assert_readable_dir(directory)
     db = _open_readonly_db(directory)
     if db is None:
@@ -836,11 +836,23 @@ def _read_snapshot(
             " FROM decisions ORDER BY time DESC, rowid DESC LIMIT 1"
         ).fetchone()
         pause_rows = db.execute("SELECT day, kind FROM paused_days ORDER BY day ASC").fetchall()
+        has_h1 = (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'h1_result'"
+            ).fetchone()
+            is not None
+        )
+        h1_row = (
+            db.execute("SELECT scored_at FROM h1_result WHERE id = 1").fetchone()
+            if has_h1
+            else None
+        )
     except sqlite3.Error:
         raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
     finally:
         db.close()
 
+    h1_scored_at = float(h1_row[0]) if h1_row is not None else None
     latest: StoredDecision | None = None
     if latest_row is not None:
         latest = StoredDecision(
@@ -858,6 +870,7 @@ def _read_snapshot(
             StoredState(state=State(), paused_until=None, active_nudge_id=None, off=False),
             latest,
             [(str(r[0]), r[1]) for r in pause_rows],
+            h1_scored_at,
         )
 
     data: dict[str, object] = {
@@ -898,6 +911,7 @@ def _read_snapshot(
         ),
         latest,
         [(str(r[0]), r[1]) for r in pause_rows],
+        h1_scored_at,
     )
 
 
@@ -932,7 +946,7 @@ def status(
             "calendar: unavailable (working from input alone)\n"
             f"retention: {retention}"
         )
-    stored, _, pauses = snap
+    stored, _, pauses, db_h1_scored_at = snap
     state = stored.state
     ref_now = now if now is not None else (state.last_tick or 0.0)
     today = (
@@ -961,9 +975,10 @@ def status(
         else "calendar: unavailable (working from input alone)"
     )
     active_min = int(state.active_seconds // 60)
+    h1_already_scored = config.h1_scored_at is not None or db_h1_scored_at is not None
     h1_waiting_score = (
         config.h1_active
-        and config.h1_scored_at is None
+        and not h1_already_scored
         and config.h1_started_at is not None
         and ref_now >= config.h1_started_at + H1_HORIZON_SECONDS
     )
@@ -1001,7 +1016,7 @@ def why(
     snap = _read_snapshot(directory)
     if snap is None:
         return "Pace has not run yet, so no nudge has been decided."
-    stored, latest, pauses = snap
+    stored, latest, pauses, _ = snap
     state = stored.state
     if stored.off:
         return "Pace is turned off until you run resume."
