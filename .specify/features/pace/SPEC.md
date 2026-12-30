@@ -1,0 +1,63 @@
+# Spec: pace
+
+**Version:** 0.2 (after one round of independent review)
+**Date:** 2026-12-30
+**Changes:** v0.2: from DECISION 0.2. NFR-002 has a new design, because the first could not detect its own bar; retention is 14 days, not 90; meetings, pauses and caps are made exact; a list of what may be published (`reviews/delphi-2026-12-30.md`). v0.1: first version, from DECISION 0.1. Breaks only (D5).
+
+## What it reads
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-001 | Read the seconds since the last input, once a minute. Read no key, pointer position, window or app, and need neither Accessibility nor Input Monitoring. | D3, D4 |
+| FR-002 | Read the calendar as busy or free spans only. The type the reader returns has a start and an end and no place for anything else; a test proves it. A calendar can be left out by name in the settings, and that name never reaches the store, a log or an error message. | D3, D4 |
+| FR-003 | Without calendar access, work from input alone and say so in `status`. | D8 |
+
+## When it nudges
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-004 | A **break** is 5 minutes or more without input. A sleeping or locked Mac counts as a break. Its start is the last input, not the minute it was noticed. | D7 |
+| FR-005 | Time without input inside a busy span is neither work nor a break: the person may be talking or watching. Time with input inside it is work. | D3 |
+| FR-006 | **Active time** is the time since the last break ended, less what FR-005 leaves out. It starts from zero after a pause or quiet hours. | D7 |
+| FR-007 | Suggest a break at 50 minutes of active time, and more firmly at 90. The 90-minute nudge comes whether or not the first was held back. | D5 |
+| FR-008 | Hold a nudge while a busy span runs, for 5 minutes after it, and when one starts within 15 minutes. A delayed nudge keeps its rule and is marked as delayed. | D3 |
+| FR-009 | Drop a nudge once a break has started, and recall it if it is on screen. | D7 |
+| FR-010 | At most 6 decisions a day at 50 minutes, counted alike whether shown or held back, and at most 3 nudges at 90. None in quiet hours, none while paused. | D5 |
+| FR-011 | Every number above is a setting with that default. | D2 |
+| FR-012 | `why` says in one sentence which rule caused the last nudge, or what holds the next one. | D6 |
+
+## How it nudges
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-013 | One interface, `show` and `recall`, with two implementations: a macOS notification, and NudgeHound's drop folder. A dropped nudge says `"escalate": false` and carries a fixed text and a random id: no minutes, no calendar, no name. | D8 |
+| FR-014 | A decision is `sent`, `held back` (at random) or `failed` (could not be handed over). `sent` does not claim that it was seen. | D13 |
+
+## What it keeps
+
+| ID | Requirement | Source |
+|---|---|---|
+| FR-015 | For each decision: time, rule, `sent`, `held back` or `failed`, delayed or not, active time in steps of 10 minutes, breaks so far that day, and when the next break began. Besides that: the dates it was paused or off, and one row of current state that is overwritten. Nothing else, and no log of single minutes. | D4, D7, D14 |
+| FR-016 | Store, log and settings are readable by the owner only (0600, in a 0700 directory that is not synced). Rows and logs are overwritten and deleted after 14 days; while H1 is tested, 2 weeks after it is scored. `forget` deletes all but the settings, at once. | D3, D14 |
+| FR-017 | The module opens no network socket and starts no network tool, loopback included. A test proves it. | D3 |
+
+## Bars, fixed before any result
+
+| ID | Requirement | Source |
+|---|---|---|
+| NFR-001 | **Outcome:** a break begins within 10 minutes of the decision. `sent` and `held back` are scored alike; `failed` counts as `sent` (D13). A decision is known 15 minutes after it. | D7, D13 |
+| NFR-002 | **H1:** needs Q1. The 50-minute decisions of a day are taken in pairs, and one of each pair, at random, is held back. An unpaired last decision of a day is kept in scoring: the difference is the overall share for `sent` less that for `held back`. Scored once, at 180 decisions (30 days or more, by FR-010), or at 12 weeks. **Shown** if the 95% interval of the difference (resampling whole days) is above zero; **refuted** if all of it is below 10 points; else **not shown**. It can find a gain of about 20 points, not of 10. If the first week shows that 180 cannot be reached in 12 weeks, H1 is dropped before it starts. | Q1 |
+| NFR-003 | **H2:** is not started unless H1 is shown. Its bar and how long its data is kept are written before the learner sees an outcome. It must predict the gain from a nudge, not only a break that would have come anyway. With so few values kept (D14) and so few decisions a day, it may stay untested even if H1 is shown; then it is closed, and no more is kept for its sake. | D6, D14 |
+| NFR-004 | **Annoyance:** if the owner pauses or turns it off on 3 days of any 7, stop and ask. | D5 |
+| NFR-005 | A stranger can install it on a Mac without any other ypka service. One person who is not the owner tries. | D2, D8 |
+
+## What may be published
+Only these, about a real person's use (D9): whether H1 is shown, refuted or not shown; the difference in points with its
+interval; and whether NFR-004 stopped the module. Never counts, hours, dates, times of day or anything per day. The
+program that writes a public result has no place for anything else, and a test proves it. No check can recognise every
+personal figure in prose, so the reviewer still looks.
+
+## Not known yet
+- Whether idle time works from launchd and with the screen locked.
+- Whether an agent that drives the mouse or keyboard looks like a person.
+- Which way to read the calendar asks for the least access.
