@@ -216,3 +216,74 @@ def test_install_leaves_someone_elses_hook_alone(repo: Repo) -> None:
     )
     assert done.returncode == 1
     assert hook.read_text() == "#!/bin/sh\n"
+
+
+# --- from gemini.seesaw's review of PR 44 ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE current_state (id INTEGER CHECK (id = 1), last_why TEXT)",
+        "CREATE TABLE decisions (time REAL); INSERT INTO decisions VALUES (1)",
+        "CREATE TEMP TABLE decisions (time REAL)",
+        "CREATE TABLE decisions AS SELECT 1 AS time",
+        "CREATE TABLE decisions (time REAL); WITH RECURSIVE a(x) AS"
+        " (SELECT 1 UNION ALL SELECT x FROM a) SELECT count(*) FROM a",
+    ],
+)
+def test_a_schema_file_only_makes_the_specs_tables(sql: str) -> None:
+    assert rules("src/ypka/pace/s.sql", sql.encode()) == {"store-schema"}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import subprocess\nsubprocess.run(args=['curl', 'x'])\n",
+        "class BusySpan:\n    start_ms: int\n    end_ms: int\n    title: str\n",
+        "class RichSpan(BusySpan):\n    title: str = ''\n",
+        "from ....email import index\n",
+    ],
+)
+def test_more_ways_in_are_refused(code: str) -> None:
+    assert rules("src/ypka/pace/x.py", code.encode())
+
+
+def test_a_compiled_file_is_refused() -> None:
+    """It holds the path of the folder it was compiled in."""
+    assert rules("scripts/__pycache__/x.cpython-313.pyc", b"x") == {"private-file"}
+
+
+def test_a_docstring_may_name_a_table() -> None:
+    code = '"""Never runs CREATE TABLE minute_ticks."""\n\ndef f():\n    """ALTER TABLE x."""\n'
+    assert rules("src/ypka/pace/store.py", code.encode()) == set()
+
+
+@pytest.mark.skipif(not os.access("/usr/bin/python3", os.X_OK), reason="no system Python")
+def test_the_systems_older_python_accepts_the_specs_schema() -> None:
+    schema = PLANTED / "07_store_schema" / "pass_spec_store_schema.sql"
+    code = (
+        "import sys, pathlib; sys.path.insert(0, sys.argv[1]); import push_checks as c;"
+        "print(c.check_schema('x', pathlib.Path(sys.argv[2]).read_text(), 1))"
+    )
+    done = subprocess.run(
+        ["/usr/bin/python3", "-B", "-c", code, str(SCRIPT.parent), str(schema)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.strip() == "[]"
+
+
+def test_a_commit_that_only_another_remote_has_is_checked(repo: Repo, tmp_path: Path) -> None:
+    repo.git("init", "-q", "--bare", str(tmp_path / "backup.git"))
+    repo.git("remote", "add", "backup", str(tmp_path / "backup.git"))
+    repo.commit("run.log", "x")
+    repo.git("push", "-q", "--no-verify", "backup", "topic")
+    assert "private-file run.log" in repo.git("push", "origin", "topic", ok=False).stderr
+
+
+def test_a_push_to_the_remotes_url_counts_as_that_remote(repo: Repo, tmp_path: Path) -> None:
+    repo.commit("old.log", "x")
+    repo.git("push", "-q", "--no-verify", "origin", "topic")
+    repo.git("push", str(tmp_path / "remote.git"), "topic:another")

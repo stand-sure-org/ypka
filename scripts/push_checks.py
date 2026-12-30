@@ -61,7 +61,7 @@ def check_commit(raw: bytes, *, agent: bool) -> list[Problem]:
 # --- files ----------------------------------------------------------------------------------
 
 FORBIDDEN_NAME = re.compile(
-    r"\.(db|sqlite3?)(-(wal|shm|journal))?$|\.(log|key|pem|p12)$|^\.env(\..+)?$"
+    r"\.(db|sqlite3?)(-(wal|shm|journal))?$|\.(log|key|pem|p12|py[co])$|^\.env(\..+)?$"
     r"|^\.last-thought-timestamp$",
     re.I,
 )
@@ -75,12 +75,12 @@ SAFE_DOMAIN = re.compile(
 )
 SAFE_ADDRESSES = ("noreply@anthropic.com", "noreply@github.com", "git@github.com")
 FIGURE = re.compile(
-    r"\b\d+(?:\.\d+)?\s+(?:active\s+)?(?:hours?|breaks?|nudges?|pauses?|decisions?|meetings?)\b"
+    r"\b\d+(?:\.\d+)?\s+(?:active\s+)?(?:hours?|breaks?|nudges?|pauses?|decisions?|meetings?|meals?)\b"
     r"|\b\d{1,2}:\d{2}\b",
     re.I,
 )
 FIGURE_TABLE = re.compile(
-    r"^\s*\|.*\b(hours?|breaks?|nudges?|pauses?|decisions?|meetings?)\b.*\|", re.I
+    r"^\s*\|.*\b(hours?|breaks?|nudges?|pauses?|decisions?|meetings?|meals?)\b.*\|", re.I
 )
 
 
@@ -131,6 +131,10 @@ FORBIDDEN_NAMES = re.compile(
 )
 NETWORK_TOOLS = frozenset("curl wget nc ncat ssh scp sftp telnet dig nslookup host".split())
 OTHER_YPKA = re.compile(r"^ypka(\.(?!pace(\.|$)|learn(\.|$))|$)")
+CALENDAR_DETAILS = frozenset(
+    "title summary location place attendees guests notes description"
+    " calendar calendar_name extra".split()
+)
 CALENDAR_CLASS = re.compile(r"busy|calendar|meeting|span|event", re.I)
 
 
@@ -146,8 +150,12 @@ def _imported(node: ast.AST, path: str) -> Iterator[str]:
         base = node.module or ""
         if node.level:
             package = PurePosixPath(path).parts[1:-1]  # without src/ and the file
-            base = ".".join([*package[: len(package) - node.level + 1], *filter(None, [base])])
-        if base == "ypka":
+            base = ".".join(
+                [*package[: max(0, len(package) - node.level + 1)], *filter(None, [base])]
+            )
+        if node.level > 2:
+            yield "ypka"  # leaves pace, wherever it leads
+        elif base == "ypka":
             yield from (f"ypka.{alias.name}" for alias in node.names)
         else:
             yield base
@@ -162,10 +170,11 @@ def _constant(node: ast.AST | None) -> str | None:
 def _bad_call(node: ast.Call) -> str | None:
     func = node.func
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-    first = _constant(node.args[0]) if node.args else None
+    args = node.args or [k.value for k in node.keywords if k.arg == "args"]
+    first = _constant(args[0]) if args else None
     if name in ("__import__", "import_module"):
         return "import" if first is None or _bad_module(first) else None
-    is_list = bool(node.args) and isinstance(node.args[0], (ast.List, ast.Tuple))
+    is_list = bool(args) and isinstance(args[0], (ast.List, ast.Tuple))
     runs = is_list or name in (
         "run",
         "Popen",
@@ -186,6 +195,13 @@ def check_python(path: str, text: str) -> list[Problem]:
     except (SyntaxError, ValueError):
         return [Problem("unreadable-python", path)]
     out = []
+    prose = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+    }
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         if any(_bad_module(module) for module in _imported(node, path)):
@@ -205,13 +221,15 @@ def check_python(path: str, text: str) -> list[Problem]:
                 for n in node.body
                 if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
             }
-            if {"start", "end"} < fields:
+            if len(fields) > 2 or fields & CALENDAR_DETAILS:
                 out.append(Problem("calendar-type", path, line))
         if isinstance(node, ast.JoinedStr) and DDL.search(
             "".join(v.value if isinstance(v, ast.Constant) else "x" for v in node.values)
         ):
             out.append(Problem("store-schema", path, line))  # built at run time: not checkable
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+        elif (
+            isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose
+        ):
             out += check_schema(path, node.value, line)
     return out
 
@@ -231,6 +249,21 @@ TABLES = {
 """SPEC FR-015. A change here is a change to what pace keeps, so it needs the SPEC to change."""
 
 
+def _only_tables(action: int, arg: str | None, *_: object) -> int:
+    """What a script may do while SQLite reads it: make tables and indexes, nothing else."""
+    if action in (
+        sqlite3.SQLITE_CREATE_TABLE,
+        sqlite3.SQLITE_CREATE_INDEX,
+        sqlite3.SQLITE_REINDEX,
+        sqlite3.SQLITE_READ,
+    ):
+        return sqlite3.SQLITE_OK
+    writes = action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE)
+    if writes and arg in ("sqlite_master", "sqlite_schema"):  # SQLite's own list of tables
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
 def check_schema(path: str, sql: str, line: int) -> list[Problem]:
     """Lets SQLite read the schema, in memory, and looks at what it made."""
     if not DDL.search(sql):
@@ -240,21 +273,21 @@ def check_schema(path: str, sql: str, line: int) -> list[Problem]:
         return bad
     db = sqlite3.connect(":memory:")
     try:
-        denied = (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_PRAGMA)
-        db.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action in denied else 0)
+        db.set_authorizer(_only_tables)
+        db.set_progress_handler(lambda: 1, 100_000)  # more steps than any schema needs: stop
         db.executescript(sql)
-        db.set_authorizer(None)
+        db.set_authorizer(lambda *_: sqlite3.SQLITE_OK)  # None works only from Python 3.11
         made = db.execute(
             "SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'view')"
             " UNION ALL SELECT name, sql FROM sqlite_temp_master"
         ).fetchall()
         for name, source in made:
-            columns = {row[1] for row in db.execute("SELECT * FROM pragma_table_info(?)", (name,))}
-            if not columns <= TABLES.get(name, set()):
+            info = db.execute("SELECT * FROM pragma_table_info(?)", (name,)).fetchall()
+            if not {row[1] for row in info} <= TABLES.get(name, set()):
                 return bad
-            if name == "current_state" and not re.search(
-                r"CHECK\s*\(\s*id\s*=\s*1\s*\)", source, re.I
-            ):
+            keys = [row[1] for row in info if row[5]]
+            one_row = keys == ["id"] and re.search(r"CHECK\s*\(\s*id\s*=\s*1\s*\)", source, re.I)
+            if name == "current_state" and not one_row:
                 return bad
     except sqlite3.Error:
         return bad
@@ -289,7 +322,23 @@ def check_commits(revisions: list[str], *, agent: bool) -> list[tuple[str, Probl
     return out
 
 
-def pushed_revisions(lines: list[str]) -> list[list[str]]:
+def known_refs(remote: str) -> list[str]:
+    """What ``remote`` (a name, or a URL) already has, as far as this clone knows. Another
+    remote's commits don't count: what is on a backup may not be public."""
+
+    def end(url: str) -> list[str]:
+        return re.split(r"[/:]", re.sub(r"(\.git)?/*$", "", url))[-2:]
+
+    names = git("remote").decode().split()
+    if remote not in names:
+        names = [
+            n for n in names if end(git("remote", "get-url", n).decode().strip()) == end(remote)
+        ]
+        return [f"--remotes={n}" for n in names]
+    return [f"--remotes={remote}"]
+
+
+def pushed_revisions(remote_name: str, lines: list[str]) -> list[list[str]]:
     """git's pre-push input: ``<local ref> <local id> <remote ref> <remote id>`` a line."""
     out = []
     for line in lines:
@@ -304,7 +353,7 @@ def pushed_revisions(lines: list[str]) -> list[list[str]]:
                 check=False,
             ).returncode
         )
-        out.append([local, "--not", "--remotes", *([remote] if known else [])])
+        out.append([local, "--not", *known_refs(remote_name), *([remote] if known else [])])
     return out
 
 
@@ -314,10 +363,10 @@ MARK = "# ypka push checks"
 HOOK = f"""#!/bin/sh
 {MARK}: installed by scripts/push_checks.py
 script="$(git rev-parse --show-toplevel)/scripts/push_checks.py"
-if [ -f "$script" ]; then exec python3 "$script" pre-push; fi
+if [ -f "$script" ]; then exec python3 "$script" pre-push "$@"; fi
 # A branch from before the checks: use main's.
 copy="$(mktemp)" && trap 'rm -f "$copy"' EXIT
-git show origin/main:scripts/push_checks.py > "$copy" && python3 "$copy" pre-push
+git show origin/main:scripts/push_checks.py > "$copy" && python3 "$copy" pre-push "$@"
 """
 
 
@@ -350,8 +399,8 @@ def main(argv: list[str]) -> int:
     agent = any(os.environ.get(name) for name in AGENT_VARIABLES)
     if argv == ["install"]:
         return install()
-    if argv == ["pre-push"]:
-        ranges = pushed_revisions(sys.stdin.read().splitlines())
+    if argv[:1] == ["pre-push"] and len(argv) > 1:
+        ranges = pushed_revisions(argv[1], sys.stdin.read().splitlines())
     elif len(argv) == 2 and argv[0] == "range":
         ranges = [[argv[1]]]
     else:
