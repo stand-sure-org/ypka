@@ -711,11 +711,11 @@ def test_retention_during_h1_keeps_until_14_days_after_scoring(tmp_path: Path) -
         store.record_decision(_decision(t0), "sent")
         store.record_decision(_decision(t_day_40), "held back")
 
-        cfg_running = PaceConfig(h1_active=True, h1_scored_at=None)
+        cfg_running = PaceConfig(h1_active=True, h1_started_at=t0, h1_scored_at=None)
         assert store.expire(t_scored, config=cfg_running, tz=UTC) == (0, 0)
         assert len(store.decisions()) == 2
 
-        cfg_scored = PaceConfig(h1_active=True, h1_scored_at=t_scored)
+        cfg_scored = PaceConfig(h1_active=True, h1_started_at=t0, h1_scored_at=t_scored)
         assert store.expire(t_scored + 13 * 86_400.0, config=cfg_scored, tz=UTC) == (0, 0)
         assert len(store.decisions()) == 2
 

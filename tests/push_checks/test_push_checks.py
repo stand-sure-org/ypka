@@ -106,6 +106,8 @@ def test_githubs_own_signature_passes() -> None:
         "SQL = f'CREATE TABLE {name} (a)'\n",
         "SQL = 'ALTER TABLE decisions ADD COLUMN title'\n",
         "SQL = 'CREATE TABLE current_state (id INTEGER)'\n",
+        "SQL = 'CREATE TABLE h1_result (id INTEGER, outcome TEXT)'\n",
+        "SQL = 'CREATE TABLE h1_result (id INTEGER PRIMARY KEY CHECK (id = 1), extra INTEGER)'\n",
     ],
 )
 def test_other_ways_in_are_refused(code: str) -> None:

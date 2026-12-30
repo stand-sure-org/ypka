@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 from ypka.pace.config import (
+    H1_HORIZON_SECONDS,
     LOCK_FILE,
     PaceConfig,
     assert_readable_dir,
@@ -38,6 +39,7 @@ from ypka.pace.config import (
     has_marker,
     load_config,
 )
+from ypka.pace.public import PublicH1Summary
 from ypka.pace.rules import explain
 from ypka.pace.types import (
     Decision,
@@ -52,6 +54,7 @@ DB_NAME = "pace.db"
 LOGS_DIR = "logs"
 SECONDS_PER_DAY = 86_400.0
 H1_POST_SCORE_RETENTION_DAYS = 14
+H1_UNSCORED_GRACE_DAYS = 28
 ANNOYANCE_WINDOW_DAYS = 7
 ANNOYANCE_THRESHOLD_DAYS = 3
 DEFAULT_LOCK_TIMEOUT = 2.0
@@ -118,6 +121,16 @@ CREATE TABLE IF NOT EXISTS current_state (
     paused_until REAL,
     active_nudge_id TEXT,
     off INTEGER NOT NULL DEFAULT 0 CHECK (off IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS h1_result (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    scored_at REAL NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('shown', 'refuted', 'not shown')),
+    lift_points REAL,
+    ci_low_points REAL,
+    ci_high_points REAL,
+    stopped_by_nfr004 INTEGER NOT NULL CHECK (stopped_by_nfr004 IN (0, 1))
 );
 
 CREATE INDEX IF NOT EXISTS idx_decisions_time ON decisions (time);
@@ -507,6 +520,45 @@ class PaceStore:
                 state, paused_until=paused_until, active_nudge_id=active_nudge_id, off=off
             )
 
+    def save_h1_result(self, summary: PublicH1Summary, *, scored_at: float) -> None:
+        """Persist the single publishable H1 summary row (SPEC 0.7, D9)."""
+        if not math.isfinite(scored_at):
+            raise ValueError("scored_at must be finite")
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO h1_result"
+                " (id, scored_at, outcome, lift_points, ci_low_points, ci_high_points,"
+                " stopped_by_nfr004)"
+                " VALUES (1, ?, ?, ?, ?, ?, ?)",
+                (
+                    scored_at,
+                    summary.outcome,
+                    summary.lift_points,
+                    summary.ci_low_points,
+                    summary.ci_high_points,
+                    int(summary.stopped_by_nfr004),
+                ),
+            )
+
+    def load_h1_result(self) -> tuple[PublicH1Summary, float] | None:
+        """Return ``(PublicH1Summary, scored_at)`` if H1 has been scored, else ``None``."""
+        row = self._db.execute(
+            "SELECT scored_at, outcome, lift_points, ci_low_points, ci_high_points,"
+            " stopped_by_nfr004 FROM h1_result WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return (
+            PublicH1Summary(
+                outcome=row[1],
+                lift_points=float(row[2]) if row[2] is not None else None,
+                ci_low_points=float(row[3]) if row[3] is not None else None,
+                ci_high_points=float(row[4]) if row[4] is not None else None,
+                stopped_by_nfr004=bool(row[5]),
+            ),
+            float(row[0]),
+        )
+
     def record_pause_day(self, day: str, kind: PauseKind = "paused") -> None:
         """Record a date the owner paused or turned pace off (FR-015, NFR-004)."""
         _validate_day(day)
@@ -615,10 +667,15 @@ class PaceStore:
 
 
 def _retention_cutoff(now: float, config: PaceConfig) -> float | None:
-    if config.h1_active:
-        if config.h1_scored_at is None:
-            return None
-        if now < config.h1_scored_at + H1_POST_SCORE_RETENTION_DAYS * SECONDS_PER_DAY:
+    if config.h1_active and (config.h1_started_at is not None or config.h1_scored_at is not None):
+        deadlines: list[float] = []
+        if config.h1_scored_at is not None:
+            deadlines.append(config.h1_scored_at + H1_POST_SCORE_RETENTION_DAYS * SECONDS_PER_DAY)
+        if config.h1_started_at is not None:
+            deadlines.append(
+                config.h1_started_at + H1_HORIZON_SECONDS + H1_UNSCORED_GRACE_DAYS * SECONDS_PER_DAY
+            )
+        if now < min(deadlines):
             return None
     return now - config.retention_days * SECONDS_PER_DAY
 
@@ -664,6 +721,10 @@ def _peek_before_forgetting(directory: Path) -> tuple[bool, bool, str | None]:
         ).fetchone()
         dec_count = db.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
         pause_count = db.execute("SELECT COUNT(*) FROM paused_days").fetchone()[0]
+        try:
+            h1_count = db.execute("SELECT COUNT(*) FROM h1_result").fetchone()[0]
+        except sqlite3.Error:
+            h1_count = 0
     except sqlite3.Error:
         return False, True, None
     finally:
@@ -677,6 +738,7 @@ def _peek_before_forgetting(directory: Path) -> tuple[bool, bool, str | None]:
         is_off
         and dec_count == 0
         and pause_count == 0
+        and h1_count == 0
         and day == ""
         and last_tick is None
         and last_input is None
@@ -755,7 +817,7 @@ def _open_readonly_db(directory: Path) -> sqlite3.Connection | None:
 
 def _read_snapshot(
     directory: Path,
-) -> tuple[StoredState, StoredDecision | None, list[tuple[str, PauseKind]]] | None:
+) -> tuple[StoredState, StoredDecision | None, list[tuple[str, PauseKind]], float | None] | None:
     assert_readable_dir(directory)
     db = _open_readonly_db(directory)
     if db is None:
@@ -774,11 +836,23 @@ def _read_snapshot(
             " FROM decisions ORDER BY time DESC, rowid DESC LIMIT 1"
         ).fetchone()
         pause_rows = db.execute("SELECT day, kind FROM paused_days ORDER BY day ASC").fetchall()
+        has_h1 = (
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'h1_result'"
+            ).fetchone()
+            is not None
+        )
+        h1_row = (
+            db.execute("SELECT scored_at FROM h1_result WHERE id = 1").fetchone()
+            if has_h1
+            else None
+        )
     except sqlite3.Error:
         raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
     finally:
         db.close()
 
+    h1_scored_at = float(h1_row[0]) if h1_row is not None else None
     latest: StoredDecision | None = None
     if latest_row is not None:
         latest = StoredDecision(
@@ -796,6 +870,7 @@ def _read_snapshot(
             StoredState(state=State(), paused_until=None, active_nudge_id=None, off=False),
             latest,
             [(str(r[0]), r[1]) for r in pause_rows],
+            h1_scored_at,
         )
 
     data: dict[str, object] = {
@@ -836,6 +911,7 @@ def _read_snapshot(
         ),
         latest,
         [(str(r[0]), r[1]) for r in pause_rows],
+        h1_scored_at,
     )
 
 
@@ -855,13 +931,22 @@ def status(
     config = load_config(directory)
     snap = _read_snapshot(directory)
     if snap is None:
-        retention = "H1 test active" if config.h1_active else f"{config.retention_days} days"
+        ref_now = now if now is not None else 0.0
+        if (
+            config.h1_active
+            and config.h1_scored_at is None
+            and config.h1_started_at is not None
+            and ref_now >= config.h1_started_at + H1_HORIZON_SECONDS
+        ):
+            retention = "H1 is over, please score it (rows expire 4 weeks after H1 ends)"
+        else:
+            retention = "H1 test active" if config.h1_active else f"{config.retention_days} days"
         return (
             "pace: not started yet (no store)\n"
             "calendar: unavailable (working from input alone)\n"
             f"retention: {retention}"
         )
-    stored, _, pauses = snap
+    stored, _, pauses, db_h1_scored_at = snap
     state = stored.state
     ref_now = now if now is not None else (state.last_tick or 0.0)
     today = (
@@ -890,11 +975,21 @@ def status(
         else "calendar: unavailable (working from input alone)"
     )
     active_min = int(state.active_seconds // 60)
-    retention_line = (
-        "retention: H1 test active (deleted 14 days after scoring)"
-        if config.h1_active
-        else f"retention: {config.retention_days} days"
+    h1_already_scored = config.h1_scored_at is not None or db_h1_scored_at is not None
+    h1_waiting_score = (
+        config.h1_active
+        and not h1_already_scored
+        and config.h1_started_at is not None
+        and ref_now >= config.h1_started_at + H1_HORIZON_SECONDS
     )
+    if h1_waiting_score:
+        retention_line = (
+            "retention: H1 is over, please score it (rows expire 4 weeks after H1 ends)"
+        )
+    elif config.h1_active:
+        retention_line = "retention: H1 test active (deleted 14 days after scoring)"
+    else:
+        retention_line = f"retention: {config.retention_days} days"
     lines = [
         f"pace: {mode}",
         cal_line,
@@ -921,7 +1016,7 @@ def why(
     snap = _read_snapshot(directory)
     if snap is None:
         return "Pace has not run yet, so no nudge has been decided."
-    stored, latest, pauses = snap
+    stored, latest, pauses, _ = snap
     state = stored.state
     if stored.off:
         return "Pace is turned off until you run resume."

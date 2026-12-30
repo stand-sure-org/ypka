@@ -20,7 +20,13 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Protocol
 
-from ypka.pace.config import PaceConfig, ensure_pace_dir, load_config
+from ypka.pace.config import (
+    H1_HORIZON_SECONDS,
+    PaceConfig,
+    ensure_pace_dir,
+    load_config,
+    save_config,
+)
 from ypka.pace.nudge import Nudger, new_id, pick
 from ypka.pace.rules import Coin, PaceRules
 from ypka.pace.signals import SignalUnavailable, SleepMeter, idle_seconds, is_locked
@@ -81,13 +87,35 @@ class Loop:
         self._slept += self._signals.slept_since_last_look()
         config = load_config(self._dir)
         with locked(self._dir), PaceStore(self._dir) as store:
+            if config.h1_scored_at is None:
+                existing_h1 = store.load_h1_result()
+                if existing_h1 is not None:
+                    _, scored_at = existing_h1
+                    config = PaceConfig(
+                        settings=dataclasses.replace(config.settings, hold_back_pairs=False),
+                        excluded_calendars=config.excluded_calendars,
+                        retention_days=config.retention_days,
+                        h1_active=config.h1_active,
+                        h1_started_at=config.h1_started_at,
+                        h1_scored_at=scored_at,
+                    )
+                    save_config(self._dir, config)
             self._expire_once_a_day(store, now, config)
             stored = store.load_state()
             if stored.off:
                 self._slept = 0.0
                 return  # and nothing was read
             paused = stored.paused_until is not None and stored.paused_until > now
-            rules = PaceRules(config.settings, state=stored.state, tz=self._tz, coin=self._coin)
+            settings = config.settings
+            hold_back_allowed = (
+                config.h1_active
+                and config.h1_started_at is not None
+                and config.h1_scored_at is None
+                and config.h1_started_at <= now < config.h1_started_at + H1_HORIZON_SECONDS
+            )
+            if settings.hold_back_pairs and not hold_back_allowed:
+                settings = dataclasses.replace(settings, hold_back_pairs=False)
+            rules = PaceRules(settings, state=stored.state, tz=self._tz, coin=self._coin)
             result = rules.step(
                 Sample(
                     now=now,
