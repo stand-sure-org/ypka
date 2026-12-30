@@ -1,6 +1,6 @@
 # Plan: pace
 
-**Version:** 0.3 (P0, P2 and P4 done)
+**Version:** 0.3 (P0 and P2 to P4 done)
 **Date:** 2026-12-30
 **Changes:** v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
 
@@ -9,7 +9,7 @@
 | P0, **done** | Checks for the rules that must not be broken (below) | claude.seesaw | gemini.seesaw, who also writes the planted examples | 3 | - | Each check fails on a planted example |
 | P1 | Feasibility: idle time from launchd, locked, and with an agent at the mouse; calendar access; whether D18 is any use | claude.ypka | gemini.ypka | 3 | - | SPEC's "not known yet" is answered |
 | P2, **done** | The rules, on invented days | gemini.ypka | claude.ypka | 5 | P1 | FR-004 to FR-012 are tested with a fake clock |
-| P3 | Showing and recalling a nudge, both ways | claude.seesaw | gemini.ypka | 3 | - | FR-013 and FR-014 are tested; a dog comes and is recalled |
+| P3, **done** | Showing and recalling a nudge, both ways | claude.seesaw | gemini.ypka | 3 | - | FR-013 and FR-014 are tested; a dog comes and is recalled |
 | P4, **done** | Store, `status`, `why`, `forget` | gemini.seesaw; claude.ypka commits it | claude.seesaw | 3 | P2 | FR-015 to FR-017 are tested |
 | P3b | The loop that ties them together | claude.ypka | gemini.ypka | 5 | P1, P3, P4 | FR-020 is tested, with a pause, `off` and `forget` in the middle of a round |
 | P5 | Install for the owner, one week of breaks | claude.ypka | gemini.seesaw | 2 | P0 to P4 with P3b, the owner's yes | A week without a wrong nudge that a rule should have stopped |

@@ -26,7 +26,7 @@
 | FR-011 | Every number above is a setting with that default. | D2 |
 | FR-012 | `why` says in one sentence which rule caused the last nudge, or what holds the next one. | D6 |
 | FR-018 | A gap of more than 3 minutes between two looks that sleep does not explain, or a clock that went back, is **unknown**: neither work nor a break. Sleep is measured, never guessed from a gap. | D7 |
-| FR-020 | Once a minute: read the signals, decide, show, store; once a day, delete what is too old. Each round loads the state again under the lock, and lets the lock go while a nudge is shown. A pause, `off` or `forget` that comes in between wins. | D7, D14 |
+| FR-020 | Once a minute: read the signals, decide, show, store; once a day, delete what is too old. Each round loads the state again under the lock, and lets the lock go while a nudge is shown or recalled. A pause, `off` or `forget` that comes in between wins, and a nudge just shown is then recalled. | D7, D14 |
 
 ## How it nudges
 
