@@ -1,13 +1,13 @@
 # Plan: pace
 
-**Version:** 0.3 (P0 and P2 to P4 done)
+**Version:** 0.4 (P3b in review)
 **Date:** 2026-12-30
-**Changes:** v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
+**Changes:** v0.4: from SPEC 0.5. P1 is done but for the calendar and D18, and P3b does not wait for them: pace works from input alone (FR-003). v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
 
 | Step | Work | Who | Reviews | Points | Needs | Done when |
 |---|---|---|---|---|---|---|
 | P0, **done** | Checks for the rules that must not be broken (below) | claude.seesaw | gemini.seesaw, who also writes the planted examples | 3 | - | Each check fails on a planted example |
-| P1 | Feasibility: idle time from launchd, locked, and with an agent at the mouse; calendar access; whether D18 is any use | claude.ypka | gemini.ypka | 3 | - | SPEC's "not known yet" is answered |
+| P1, **in part** | Feasibility: idle time from launchd, locked, and with an agent at the mouse; calendar access; whether D18 is any use | claude.ypka | gemini.ypka | 3 | - | SPEC's "not known yet" is answered |
 | P2, **done** | The rules, on invented days | gemini.ypka | claude.ypka | 5 | P1 | FR-004 to FR-012 are tested with a fake clock |
 | P3, **done** | Showing and recalling a nudge, both ways | claude.seesaw | gemini.ypka | 3 | - | FR-013 and FR-014 are tested; a dog comes and is recalled |
 | P4, **done** | Store, `status`, `why`, `forget` | gemini.seesaw; claude.ypka commits it | claude.seesaw | 3 | P2 | FR-015 to FR-017 are tested |

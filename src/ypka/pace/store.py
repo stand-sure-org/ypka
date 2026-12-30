@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from ypka.pace.config import (
     LOCK_FILE,
@@ -72,23 +72,9 @@ LogEvent = Literal[
     "unknown_gap",
     "annoyance_stop",
 ]
-LOG_EVENTS: frozenset[str] = frozenset(
-    {
-        "started",
-        "stopped",
-        "paused",
-        "resumed",
-        "turned_off",
-        "expired",
-        "nudge_sent",
-        "nudge_held_back",
-        "nudge_failed",
-        "nudge_recalled",
-        "calendar_unavailable",
-        "unknown_gap",
-        "annoyance_stop",
-    }
-)
+LOG_EVENTS: frozenset[str] = frozenset(get_args(LogEvent))
+
+SIDE_FILES = tuple(f"{DB_NAME}-{kind}" for kind in ("wal", "shm", "journal"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
@@ -446,6 +432,17 @@ class PaceStore:
             ),
         )
 
+    def confirm_sent(self, decided_at: float) -> bool:
+        """A nudge is stored as ``failed`` until it was handed over. False if it is gone."""
+        with self._db:
+            return (
+                self._db.execute(
+                    "UPDATE decisions SET status = 'sent' WHERE time = ? AND status = 'failed'",
+                    (decided_at,),
+                ).rowcount
+                > 0
+            )
+
     def record_break(self, break_started_at: float, *, detected_at: float) -> int:
         """Fill ``next_break`` on open decisions that completed before ``detected_at`` (NFR-001)."""
         with self._db:
@@ -697,7 +694,9 @@ def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
 
     If pace was turned off, a fresh empty store is recreated with ``off = True`` only (no old
     timestamps or records remain). Refuses any non-pace directory (missing ``.ypka-pace`` marker)
-    and takes the lock first. Returns ``False`` when nothing remains to delete (FR-016).
+    and takes the lock first. Pause days go
+    too, on purpose: the owner asked for everything. Returns ``False`` when nothing remains to
+    delete (FR-016).
     """
     if directory.is_symlink():
         raise ValueError("pace directory must not be a symlink")
@@ -719,10 +718,11 @@ def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
                     logs_removed = True
             if not any(logs_dir.iterdir()):
                 logs_dir.rmdir()
-        if not db_has_data and not logs_removed:
+        left_behind = any((directory / name).is_file() for name in SIDE_FILES)
+        if not db_has_data and not logs_removed and not left_behind:
             return False
         removed = logs_removed
-        for name in (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", f"{DB_NAME}-journal"):
+        for name in (*SIDE_FILES, DB_NAME):  # an interrupted run must not leave only these
             if _unlink_regular(directory / name):
                 removed = True
         if was_off:
@@ -868,13 +868,11 @@ def status(
 
     if stored.off:
         mode = "off"
-    elif annoyed:
-        mode = "stopped (paused or off on 3+ days in the last 7; NFR-004)"
     elif is_paused:
         mode = "paused"
     elif state.in_break:
         mode = "on break"
-    elif state.last_tick is None:
+    elif state.last_tick is None and not state.day:
         mode = "not started yet"
     else:
         mode = "running"
@@ -900,7 +898,7 @@ def status(
     if recent_pauses:
         lines.append(
             f"paused/off in last 7 days: {len(recent_pauses)} day(s)"
-            + (" — stop and ask (NFR-004)" if annoyed else "")
+            + (" (is it more bother than help? NFR-004)" if annoyed else "")
         )
     return "\n".join(lines)
 
@@ -930,7 +928,7 @@ def why(
             )
     if stored.paused_until is not None and ref_now < stored.paused_until:
         return "Nudges are held while pace is paused."
-    if state.last_tick is None and latest is None:
+    if state.last_tick is None and not state.day and latest is None:
         return "Pace has not run yet, so no nudge has been decided."
     if (
         latest is not None

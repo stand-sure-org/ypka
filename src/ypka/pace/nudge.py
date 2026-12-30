@@ -145,5 +145,5 @@ class MacNotification:
         return True
 
     def recall(self, nudge_id: str) -> bool:
-        """``osascript`` can't take a notification back. The banner leaves by itself."""
+        """``osascript`` can't take a notification back. It may stay until it is dismissed."""
         return False
