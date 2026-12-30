@@ -20,6 +20,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Protocol
 
+from ypka.pace.calendar_busy import read_busy_json
 from ypka.pace.config import (
     H1_HORIZON_SECONDS,
     PaceConfig,
@@ -47,8 +48,9 @@ class Signals(Protocol):
 
 
 class MacSignals:
-    def __init__(self) -> None:
+    def __init__(self, directory: Path | None = None) -> None:
         self._sleep = SleepMeter()
+        self._dir = directory
 
     def idle_seconds(self) -> float:
         return idle_seconds()
@@ -60,8 +62,10 @@ class MacSignals:
         return self._sleep.slept_since_last_look()
 
     def busy(self, now: float) -> tuple[BusySpan, ...] | None:
-        """There is no calendar reader yet, so pace works from input alone (FR-003)."""
-        return None
+        """Read busy/free spans only from ``busy.json`` (never any calendar source; FR-002)."""
+        if self._dir is None:
+            return None
+        return read_busy_json(self._dir, now=now)
 
 
 class Loop:
@@ -91,12 +95,9 @@ class Loop:
                 existing_h1 = store.load_h1_result()
                 if existing_h1 is not None:
                     _, scored_at = existing_h1
-                    config = PaceConfig(
+                    config = dataclasses.replace(
+                        config,
                         settings=dataclasses.replace(config.settings, hold_back_pairs=False),
-                        excluded_calendars=config.excluded_calendars,
-                        retention_days=config.retention_days,
-                        h1_active=config.h1_active,
-                        h1_started_at=config.h1_started_at,
                         h1_scored_at=scored_at,
                     )
                     save_config(self._dir, config)
@@ -223,7 +224,7 @@ def run(
 ) -> None:
     """Until stopped. A minute that can't be read is skipped; the rules then see a gap."""
     with only_one(directory):
-        loop = Loop(directory, signals or MacSignals(), nudger=nudger)
+        loop = Loop(directory, signals or MacSignals(directory), nudger=nudger)
         trouble = ""
         while True:
             try:

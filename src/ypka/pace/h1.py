@@ -623,10 +623,9 @@ def start_h1(directory: Path, *, now: float) -> PaceConfig:
             raise H1AlreadyScored("H1 already has a stored result; it is scored only once")
         if config.h1_active and config.h1_started_at is not None:
             raise ValueError("H1 has already been started")
-        updated = PaceConfig(
+        updated = dataclasses.replace(
+            config,
             settings=dataclasses.replace(config.settings, hold_back_pairs=True),
-            excluded_calendars=config.excluded_calendars,
-            retention_days=config.retention_days,
             h1_active=True,
             h1_started_at=now,
             h1_scored_at=None,
@@ -824,12 +823,9 @@ def score_h1_once(
             if existing is not None:
                 # Repair settings if a prior run crashed between writing h1_result and settings.
                 _, existing_scored_at = existing
-                repaired = PaceConfig(
+                repaired = dataclasses.replace(
+                    config,
                     settings=dataclasses.replace(config.settings, hold_back_pairs=False),
-                    excluded_calendars=config.excluded_calendars,
-                    retention_days=config.retention_days,
-                    h1_active=config.h1_active,
-                    h1_started_at=config.h1_started_at,
                     h1_scored_at=existing_scored_at,
                 )
                 save_config(directory, repaired)
@@ -856,13 +852,9 @@ def score_h1_once(
             # the two still marks H1 as scored and preserves the publishable summary.
             store.save_h1_result(report.public, scored_at=now)
 
-        updated_settings = dataclasses.replace(config.settings, hold_back_pairs=False)
-        updated_config = PaceConfig(
-            settings=updated_settings,
-            excluded_calendars=config.excluded_calendars,
-            retention_days=config.retention_days,
-            h1_active=config.h1_active,
-            h1_started_at=config.h1_started_at,
+        updated_config = dataclasses.replace(
+            config,
+            settings=dataclasses.replace(config.settings, hold_back_pairs=False),
             h1_scored_at=now,
         )
         save_config(directory, updated_config)

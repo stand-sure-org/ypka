@@ -1,5 +1,6 @@
 """Pace: break-nudge timing rules, store, and CLI (standalone ypka module)."""
 
+from ypka.pace.calendar_busy import BUSY_FILE, read_busy_json
 from ypka.pace.config import (
     PaceConfig,
     default_dir,
@@ -55,6 +56,7 @@ from ypka.pace.types import (
 )
 
 __all__ = [
+    "BUSY_FILE",
     "Busy",
     "BusySpan",
     "Coin",
@@ -98,6 +100,7 @@ __all__ = [
     "h1_progress",
     "load_config",
     "locked",
+    "read_busy_json",
     "save_config",
     "score_h1_once",
     "start_h1",

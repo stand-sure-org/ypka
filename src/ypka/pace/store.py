@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Literal, get_args
 
+from ypka.pace.calendar_busy import BUSY_FILE
 from ypka.pace.config import (
     H1_HORIZON_SECONDS,
     LOCK_FILE,
@@ -787,10 +788,24 @@ def forget_all(
                     logs_removed = True
             if not any(logs_dir.iterdir()):
                 logs_dir.rmdir()
-        left_behind = any((directory / name).is_file() for name in SIDE_FILES)
+        busy_files = [
+            entry
+            for entry in directory.iterdir()
+            if (
+                entry.name == BUSY_FILE
+                or entry.name == f"{BUSY_FILE}.tmp"
+                or entry.name.startswith(f"{BUSY_FILE}.tmp.")
+            )
+            and not entry.is_symlink()
+            and entry.is_file()
+        ]
+        left_behind = any((directory / name).is_file() for name in SIDE_FILES) or bool(busy_files)
         if not db_has_data and not logs_removed and not left_behind:
             return False, None
         removed = logs_removed
+        for entry in busy_files:
+            if _unlink_regular(entry):
+                removed = True
         for name in (*SIDE_FILES, DB_NAME):  # an interrupted run must not leave only these
             if _unlink_regular(directory / name):
                 removed = True

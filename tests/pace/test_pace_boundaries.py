@@ -254,6 +254,26 @@ def test_busy_span_has_only_start_and_end_fields() -> None:
         BusySpan(float("nan"), 100.0)
 
 
+def test_loop_never_imports_calendar_exporter_or_source_path() -> None:
+    """FR-002 / SPEC 0.8: pace's loop reads busy.json only, never the exporter or source file."""
+    for name in ("__init__.py", "calendar_busy.py", "loop.py", "rules.py", "signals.py"):
+        path = PACE_DIR / name
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert "calendar_export" not in alias.name, f"{name} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert "calendar_export" not in mod, f"{name} imports from {mod}"
+                for alias in node.names:
+                    assert alias.name != "calendar_export", f"{name} imports calendar_export"
+            elif isinstance(node, ast.Attribute):
+                assert node.attr != "calendar_source_path", f"{name} accesses calendar_source_path"
+            elif isinstance(node, ast.Name):
+                assert node.id != "calendar_source_path", f"{name} references calendar_source_path"
+
+
 def test_no_home_paths_or_email_addresses_in_pace_files() -> None:
     home_re = re.compile(r"/Users/|/home/")
     mail_re = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
