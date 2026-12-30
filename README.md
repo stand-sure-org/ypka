@@ -14,6 +14,9 @@ uv run ypka digest review                 # mark the items in the browser, until
 uv run ypka digest status                 # counts only
 ```
 
+Once per clone, run `python3 scripts/push_checks.py install`. It stops a push that would publish private files,
+or code in the pace module that reads more than its spec allows.
+
 To have it run by itself on a Mac, with a page at 07:00 or when the Mac next wakes: `deploy/app.sh digest install <commit>`,
 which needs pyxis and a signing identity. It starts every hour, since SeeSaw keeps its
 memos for 24 hours only, and tells you when two runs in a row fail. A Focus hides that

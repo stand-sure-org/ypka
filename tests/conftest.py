@@ -1,7 +1,16 @@
+import os
+
 import pytest
 
+from scripts import push_checks
 from tests.github.fakes import FakeGitHub
 from ypka.digest.store import Store
+
+
+def pytest_report_header() -> str | None:
+    if "CI" in os.environ or push_checks.installed():
+        return None
+    return "WARNING: this clone has no push checks. Run: python3 scripts/push_checks.py install"
 
 
 @pytest.fixture

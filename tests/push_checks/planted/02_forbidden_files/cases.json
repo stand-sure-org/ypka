@@ -1,0 +1,23 @@
+{
+  "must_fail_paths": [
+    ".claude/ledger/2026-12-30.json",
+    ".last-thought-timestamp",
+    "state/pace.sqlite3",
+    "state/pace.db",
+    "state/pace.db-wal",
+    "state/pace.sqlite-shm",
+    "logs/pace.log",
+    "secrets/hmac.key"
+  ],
+  "must_fail_magic_bytes": {
+    "path": "tests/pace/fixtures/renamed_store.bin",
+    "ascii_prefix": "SQLite format 3\u0000"
+  },
+  "must_pass_paths": [
+    "src/ypka/pace/logging_setup.py",
+    "docs/key_design.md",
+    "tests/pace/test_db_schema.py",
+    "docs/ledger_notes.md",
+    "tests/pace/fixtures/sample.bin"
+  ]
+}
