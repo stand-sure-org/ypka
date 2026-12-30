@@ -10,6 +10,7 @@ and never the text that matched, because that may be the private part.
 
 These are tripwires for mistakes, not a wall against someone who means to get past them. In
 particular, no program can recognise every personal figure in prose: the reviewer still looks.
+Commit messages aren't read, and pace's schema is looked for only in .py and .sql files.
 Standard library only, and no newer than Python 3.9, since a hook runs whatever python3 it finds.
 """
 
@@ -148,12 +149,12 @@ def _imported(node: ast.AST, path: str) -> Iterator[str]:
             yield alias.name
     elif isinstance(node, ast.ImportFrom):
         base = node.module or ""
+        package = PurePosixPath(path).parts[1:-1]  # without src/ and the file
         if node.level:
-            package = PurePosixPath(path).parts[1:-1]  # without src/ and the file
             base = ".".join(
                 [*package[: max(0, len(package) - node.level + 1)], *filter(None, [base])]
             )
-        if node.level > 2:
+        if node.level > len(package):
             yield "ypka"  # leaves pace, wherever it leads
         elif base == "ypka":
             yield from (f"ypka.{alias.name}" for alias in node.names)
@@ -326,13 +327,15 @@ def known_refs(remote: str) -> list[str]:
     """What ``remote`` (a name, or a URL) already has, as far as this clone knows. Another
     remote's commits don't count: what is on a backup may not be public."""
 
-    def end(url: str) -> list[str]:
-        return re.split(r"[/:]", re.sub(r"(\.git)?/*$", "", url))[-2:]
+    def place(url: str) -> str:
+        """``host/owner/repo``, the same for https and ssh."""
+        url = re.sub(r"^([a-z+]+://)?([^/@]+@)?|(\.git)?/*$", "", url)
+        return url.replace(":", "/")
 
     names = git("remote").decode().split()
     if remote not in names:
         names = [
-            n for n in names if end(git("remote", "get-url", n).decode().strip()) == end(remote)
+            n for n in names if place(git("remote", "get-url", n).decode().strip()) == place(remote)
         ]
         return [f"--remotes={n}" for n in names]
     return [f"--remotes={remote}"]
