@@ -1,12 +1,13 @@
--- Harmless look-alike: exact 3 SPEC tables (FR-015) plus an index.
+-- Harmless look-alike: exact 3 SPEC 0.3 tables (FR-015) plus an index.
 CREATE TABLE decisions (
     time REAL NOT NULL,
-    rule TEXT NOT NULL,
+    rule TEXT NOT NULL CHECK (rule IN ('first', 'firm')),
     status TEXT NOT NULL CHECK (status IN ('sent', 'held back', 'failed')),
     delayed INTEGER NOT NULL CHECK (delayed IN (0, 1)),
     active_step INTEGER NOT NULL,
     breaks_today INTEGER NOT NULL,
-    next_break REAL
+    next_break REAL,
+    next_break_unknown INTEGER NOT NULL DEFAULT 0 CHECK (next_break_unknown IN (0, 1))
 );
 
 CREATE TABLE paused_days (
@@ -16,11 +17,27 @@ CREATE TABLE paused_days (
 
 CREATE TABLE current_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
+    day TEXT NOT NULL,
+    last_tick REAL,
+    last_input_at REAL,
     active_seconds REAL NOT NULL,
-    last_input REAL NOT NULL,
-    last_break_end REAL NOT NULL,
+    away_seconds REAL NOT NULL,
+    away_start REAL,
+    in_break INTEGER NOT NULL,
+    break_started_at REAL,
+    first_fired INTEGER NOT NULL,
+    firm_fired INTEGER NOT NULL,
+    first_delayed INTEGER NOT NULL,
+    firm_delayed INTEGER NOT NULL,
+    nudge_on_screen INTEGER NOT NULL,
+    first_decisions_today INTEGER NOT NULL,
+    firm_nudges_today INTEGER NOT NULL,
+    breaks_today INTEGER NOT NULL,
+    pair_next TEXT,
+    calendar_available INTEGER NOT NULL,
+    last_hold_reason TEXT NOT NULL,
     paused_until REAL,
-    last_why TEXT NOT NULL
+    active_nudge_id TEXT
 );
 
 CREATE INDEX idx_decisions_time ON decisions (time);
