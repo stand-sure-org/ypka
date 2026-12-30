@@ -20,6 +20,7 @@ import sqlite3
 import stat
 import sys
 import time
+import unicodedata
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -80,9 +81,9 @@ class JsonFileSource:
             return None
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _parse_source_json(payload, now=now, excluded_calendars=excluded_calendars)
+        except (UnicodeDecodeError, ValueError, OverflowError, RecursionError):
             return None
-        return _parse_source_json(payload, now=now, excluded_calendars=excluded_calendars)
 
 
 def export_busy(
@@ -114,7 +115,11 @@ def export_busy(
     if adapter is None:
         if config.calendar_source_path is None:
             return False
-        adapter = JsonFileSource(Path(config.calendar_source_path).expanduser())
+        try:
+            source_path = Path(config.calendar_source_path).expanduser()
+        except RuntimeError:
+            return False
+        adapter = JsonFileSource(source_path)
 
     result = adapter.read(ref_now, excluded_calendars=config.excluded_calendars)
     if result is None:
@@ -122,7 +127,7 @@ def export_busy(
     if not _is_fresh(result.generated_at, now=ref_now):
         return False
 
-    cleaned = _clip_and_merge(result.spans, now=ref_now)
+    cleaned = _select_and_merge(result.spans, now=ref_now)
     written_at = min(ref_now, result.generated_at)
     body = json.dumps(
         {
@@ -158,7 +163,9 @@ def main(argv: Sequence[str] | None = None, *, now: float | None = None) -> int:
     args = parser.parse_args(argv)
     directory = args.dir if args.dir is not None else default_dir()
     try:
-        export_busy(directory, now=now)
+        exported = export_busy(directory, now=now)
+        if not exported:
+            print("pace calendar export skipped: no fresh source", file=sys.stderr)
         return 0
     except ValueError:
         print("pace calendar export failed: invalid configuration or folder", file=sys.stderr)
@@ -172,8 +179,9 @@ def main(argv: Sequence[str] | None = None, *, now: float | None = None) -> int:
 
 
 def _read_regular_file(path: Path, *, max_bytes: int) -> bytes | None:
+    """Open the user-configured source read-only (symlinks allowed; regular file <= max_bytes)."""
     try:
-        fd = os.open(path, os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
         return None
     try:
@@ -235,7 +243,11 @@ def _parse_source_json(
     if not isinstance(raw_events, list):
         return None
 
-    excluded = {name.strip().casefold() for name in excluded_calendars if name.strip()}
+    excluded = {
+        unicodedata.normalize("NFC", name.strip()).casefold()
+        for name in excluded_calendars
+        if name.strip()
+    }
     spans: list[BusySpan] = []
     for entry in raw_events:
         if not isinstance(entry, dict):
@@ -252,7 +264,7 @@ def _parse_source_json(
             return None
         if is_all_day:
             continue
-        if cal_name.strip().casefold() in excluded:
+        if unicodedata.normalize("NFC", cal_name.strip()).casefold() in excluded:
             continue
         if end <= start:
             continue
@@ -260,27 +272,27 @@ def _parse_source_json(
             continue
         spans.append(BusySpan(start, end))
 
-    return SourceResult(generated_at=generated_at, spans=_clip_and_merge(spans, now=now))
+    # Return unmerged single-entry spans; export_busy selects and merges once so a merged pair of
+    # long meetings is never mistakenly dropped by the per-entry 24-hour filter.
+    return SourceResult(generated_at=generated_at, spans=tuple(spans))
 
 
-def _clip_and_merge(spans: Sequence[BusySpan], *, now: float) -> tuple[BusySpan, ...]:
+def _select_and_merge(spans: Sequence[BusySpan], *, now: float) -> tuple[BusySpan, ...]:
+    """Keep every valid span overlapping ``[now - 1h, now + 24h]`` whole, then merge overlaps."""
     lo = now - CLIP_PAST_SECONDS
     hi = now + CLIP_FUTURE_SECONDS
-    clipped: list[BusySpan] = []
+    selected: list[BusySpan] = []
     for sp in spans:
         if sp.end <= sp.start or (sp.end - sp.start) >= MAX_TIMED_DURATION_SECONDS:
             continue
         if sp.end <= lo or sp.start >= hi:
             continue
-        s = max(sp.start, lo)
-        e = min(sp.end, hi)
-        if e > s:
-            clipped.append(BusySpan(s, e))
-    if not clipped:
+        selected.append(sp)
+    if not selected:
         return ()
-    clipped.sort(key=lambda sp: (sp.start, sp.end))
-    merged: list[BusySpan] = [clipped[0]]
-    for sp in clipped[1:]:
+    selected.sort(key=lambda sp: (sp.start, sp.end))
+    merged: list[BusySpan] = [selected[0]]
+    for sp in selected[1:]:
         last = merged[-1]
         if sp.start <= last.end:
             merged[-1] = BusySpan(last.start, max(last.end, sp.end))

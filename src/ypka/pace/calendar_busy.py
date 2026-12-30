@@ -23,37 +23,66 @@ MAX_BUSY_BYTES = 1_048_576
 _ALLOWED_KEYS = frozenset({"written_at", "spans"})
 
 
-def read_busy_json(directory: Path, *, now: float) -> tuple[BusySpan, ...] | None:
-    """Read validated busy spans from ``directory / 'busy.json'``, or ``None`` if unavailable."""
-    if not math.isfinite(now):
-        return None
+def _read_busy_raw(directory: Path) -> bytes | None:
     if directory.is_symlink():
         return None
     path = directory / BUSY_FILE
     if path.is_symlink():
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None
-        raw = os.read(fd, MAX_BUSY_BYTES + 1)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65_536, MAX_BUSY_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_BUSY_BYTES:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
     except OSError:
         return None
     finally:
         os.close(fd)
 
-    if len(raw) > MAX_BUSY_BYTES:
+
+def read_busy_written_at(directory: Path) -> float | None:
+    """Return finite ``written_at`` from ``busy.json`` regardless of age, or ``None``."""
+    raw = _read_busy_raw(directory)
+    if raw is None:
         return None
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        if not isinstance(payload, dict):
+            return None
+        written_at = payload.get("written_at")
+        if type(written_at) not in (int, float) or not math.isfinite(written_at):
+            return None
+        return float(written_at)
+    except (UnicodeDecodeError, ValueError, OverflowError, RecursionError):
         return None
 
-    return _parse_busy_payload(payload, now=now)
+
+def read_busy_json(directory: Path, *, now: float) -> tuple[BusySpan, ...] | None:
+    """Read validated busy spans from ``directory / 'busy.json'``, or ``None`` if unavailable."""
+    if not math.isfinite(now):
+        return None
+    raw = _read_busy_raw(directory)
+    if raw is None:
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        return _parse_busy_payload(payload, now=now)
+    except (UnicodeDecodeError, ValueError, OverflowError, RecursionError):
+        return None
 
 
 def _parse_busy_payload(payload: object, *, now: float) -> tuple[BusySpan, ...] | None:

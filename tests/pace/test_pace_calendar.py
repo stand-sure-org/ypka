@@ -112,11 +112,11 @@ def test_export_filters_clips_merges_and_writes_minimal_0600_busy_json(tmp_path:
                 is_all_day=True,
                 title="CANARY_ALL_DAY",
             ),
-            # Excluded calendar (trimmed + case-insensitive): dropped.
+            # Excluded calendar (trimmed + case-insensitive + NFC/NFD Unicode): dropped.
             _event(
                 NOW_DT + timedelta(minutes=10),
                 NOW_DT + timedelta(minutes=40),
-                calendar="  PERSONAL_CAL  ",
+                calendar="  Cafe\u0301_CAL  ",
                 title="CANARY_EXCLUDED",
             ),
             # Timed >= 24h banner: dropped.
@@ -131,7 +131,7 @@ def test_export_filters_clips_merges_and_writes_minimal_0600_busy_json(tmp_path:
             # Too far in past (>1h ago) and too far in future (>24h ahead): dropped.
             _event(NOW_DT - timedelta(hours=3), NOW_DT - timedelta(hours=2)),
             _event(NOW_DT + timedelta(hours=26), NOW_DT + timedelta(hours=27)),
-            # Starts 2h ago, ends 20m ago -> clipped to [now - 1h, now - 20m].
+            # Starts 2h ago, ends 20m ago -> overlaps [now-1h, now+24h], kept WHOLE (FR-021).
             _event(NOW_DT - timedelta(hours=2), NOW_DT - timedelta(minutes=20)),
             # Overlapping + touching meetings -> merged into one span [now+1h, now+2h30m].
             _event(NOW_DT + timedelta(hours=1), NOW_DT + timedelta(hours=1, minutes=45)),
@@ -141,12 +141,12 @@ def test_export_filters_clips_merges_and_writes_minimal_0600_busy_json(tmp_path:
                 NOW_DT + timedelta(hours=2, minutes=30),
                 # Also accept Z format.
             ),
-            # Straddles now + 24h boundary -> clipped to [now + 23h30m, now + 24h].
+            # Straddles now + 24h boundary -> kept WHOLE [now + 23h30m, now + 25h].
             _event(NOW_DT + timedelta(hours=23, minutes=30), NOW_DT + timedelta(hours=25)),
         ],
         generated_at=(NOW_DT - timedelta(minutes=3)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
-    pace_dir = _init_pace_dir(tmp_path, src, excluded_calendars=("personal_cal",))
+    pace_dir = _init_pace_dir(tmp_path, src, excluded_calendars=("caf\u00e9_cal",))
 
     assert export_busy(pace_dir, now=NOW_TS) is True
     busy_path = pace_dir / BUSY_FILE
@@ -163,9 +163,9 @@ def test_export_filters_clips_merges_and_writes_minimal_0600_busy_json(tmp_path:
     # End-to-end freshness: written_at = min(now, generated_at) = now - 3 min.
     assert data["written_at"] == pytest.approx(NOW_TS - 180.0)
     assert data["spans"] == [
-        [NOW_TS - 3600.0, NOW_TS - 1200.0],
+        [NOW_TS - 7200.0, NOW_TS - 1200.0],
         [NOW_TS + 3600.0, NOW_TS + 9000.0],
-        [NOW_TS + 23.5 * 3600.0, NOW_TS + 24 * 3600.0],
+        [NOW_TS + 23.5 * 3600.0, NOW_TS + 25 * 3600.0],
     ]
 
     # Readable via read_busy_json up to 15 min from generated_at (12 min from now), stale after.
@@ -400,6 +400,11 @@ def test_loop_never_opens_source_file_reads_only_busy_json_and_updates_status(
     monkeypatch.setattr(os, "open", guard_os_open)
 
     class _LoopSignals(MacSignals):
+        def __init__(self, directory: Path) -> None:
+            # Skip SleepMeter() (macOS CLOCK_UPTIME_RAW) so this test runs on Linux CI too,
+            # while still exercising MacSignals.busy() verbatim.
+            self._dir = directory
+
         def idle_seconds(self) -> float:
             return 0.0
 
@@ -482,3 +487,198 @@ def test_custom_source_adapter_interface_clips_and_merges_for_future_sources(
     pace_dir = _init_pace_dir(tmp_path)
     assert export_busy(pace_dir, source=_FreeBusySource(), now=NOW_TS) is True
     assert read_busy_json(pace_dir, now=NOW_TS) == (BusySpan(NOW_TS + 600.0, NOW_TS + 2400.0),)
+
+
+def test_long_meeting_kept_whole_does_not_count_as_break_on_restart(tmp_path: Path) -> None:
+    """FR-021: a 3-hour meeting without input, pace restarted 2 hours in, is NOT a break."""
+    from ypka.pace import PaceRules, Sample
+
+    meeting_start = NOW_DT - timedelta(hours=2)
+    meeting_end = NOW_DT + timedelta(hours=1)
+    src = _write_source(
+        tmp_path / "long_meeting.json",
+        [_event(meeting_start, meeting_end)],
+        generated_at=_iso(NOW_DT),
+    )
+    pace_dir = _init_pace_dir(tmp_path, src)
+    assert export_busy(pace_dir, now=NOW_TS) is True
+
+    spans = read_busy_json(pace_dir, now=NOW_TS)
+    assert spans == (BusySpan(meeting_start.timestamp(), meeting_end.timestamp()),)
+
+    # Cold-start restart 2 hours into the 3-hour meeting with 2 hours of idle time (no input).
+    rules = PaceRules(tz=EST)
+    rules.step(Sample(now=NOW_TS, idle_seconds=2 * 3600.0, busy=spans))
+    assert rules.state.in_break is False
+    assert rules.state.breaks_today == 0
+
+
+def test_two_touching_14h_entries_merge_once_without_being_dropped(tmp_path: Path) -> None:
+    """Review item 2: per-entry 24h cap applies before merging, not to a merged 28h stretch."""
+    s1, e1 = NOW_DT - timedelta(hours=2), NOW_DT + timedelta(hours=12)
+    s2, e2 = NOW_DT + timedelta(hours=12), NOW_DT + timedelta(hours=26)
+    src = _write_source(
+        tmp_path / "touching.json",
+        [_event(s1, e1), _event(s2, e2)],
+        generated_at=_iso(NOW_DT),
+    )
+    pace_dir = _init_pace_dir(tmp_path, src)
+    assert export_busy(pace_dir, now=NOW_TS) is True
+    assert read_busy_json(pace_dir, now=NOW_TS) == (BusySpan(s1.timestamp(), e2.timestamp()),)
+
+
+def test_hostile_json_and_unknown_tilde_user_fail_closed_without_crashing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review item 3: OverflowError, RecursionError, huge int ValueError, and ~nosuchuser."""
+    pace_dir = _init_pace_dir(tmp_path)
+    busy_path = pace_dir / BUSY_FILE
+
+    # 400-digit integer as written_at and as span endpoint -> OverflowError caught -> None.
+    big_num = "9" * 400
+    busy_path.write_text(f'{{"written_at": {big_num}, "spans": []}}', encoding="utf-8")
+    assert read_busy_json(pace_dir, now=NOW_TS) is None
+    busy_path.write_text(
+        f'{{"written_at": {NOW_TS}, "spans": [[{NOW_TS}, {big_num}]]}}', encoding="utf-8"
+    )
+    assert read_busy_json(pace_dir, now=NOW_TS) is None
+
+    # 5,000-digit integer -> Python int-str ValueError caught -> None.
+    huge_int = "9" * 5000
+    busy_path.write_text(f'{{"written_at": {huge_int}, "spans": []}}', encoding="utf-8")
+    assert read_busy_json(pace_dir, now=NOW_TS) is None
+
+    # Deeply nested JSON -> RecursionError caught -> None on both reader and exporter.
+    nested = "[" * 50_000 + "]" * 50_000
+    busy_path.write_text(nested, encoding="utf-8")
+    assert read_busy_json(pace_dir, now=NOW_TS) is None
+
+    bad_src = tmp_path / "nested.json"
+    bad_src.write_text(nested, encoding="utf-8")
+    save_config(pace_dir, PaceConfig(calendar_source_path=str(bad_src)))
+    assert export_busy(pace_dir, now=NOW_TS) is False
+
+    # ~nosuchuser in calendar_source_path -> RuntimeError caught, no traceback or path leak.
+    save_config(pace_dir, PaceConfig(calendar_source_path="~no_such_user_canary_99999/cal.json"))
+    assert export_main(["--dir", str(pace_dir)], now=NOW_TS) == 0
+    err = capsys.readouterr().err
+    assert "no_such_user_canary_99999" not in err
+    assert "no fresh source" in err
+
+
+def test_fifo_as_busy_json_or_source_does_not_hang(tmp_path: Path) -> None:
+    """Review item 4: O_NONBLOCK prevents hanging on a FIFO with no writer."""
+    pace_dir = _init_pace_dir(tmp_path)
+
+    # FIFO as busy.json -> read_busy_json returns None immediately.
+    busy_fifo = pace_dir / BUSY_FILE
+    os.mkfifo(busy_fifo)
+    assert read_busy_json(pace_dir, now=NOW_TS) is None
+    busy_fifo.unlink()
+
+    # FIFO as calendar source -> export_busy returns False immediately.
+    src_fifo = tmp_path / "source.fifo"
+    os.mkfifo(src_fifo)
+    save_config(pace_dir, PaceConfig(calendar_source_path=str(src_fifo)))
+    assert export_busy(pace_dir, now=NOW_TS) is False
+    assert not busy_fifo.exists()
+
+
+def test_off_command_and_nfr004_third_pause_delete_busy_json_and_tmp_files(
+    tmp_path: Path,
+) -> None:
+    """FR-016: turning pace off (via command or NFR-004 3rd pause) deletes busy.json + .tmp*."""
+    src = _write_source(tmp_path / "src.json", [])
+    pace_dir = _init_pace_dir(tmp_path, src)
+    assert export_busy(pace_dir, now=NOW_TS) is True
+    tmp_leftover = pace_dir / f"{BUSY_FILE}.tmp.9999.abcd"
+    tmp_leftover.write_text("{", encoding="utf-8")
+
+    # Normal first pause does NOT turn pace off, so busy.json stays.
+    assert (
+        pace_cli.main(["--dir", str(pace_dir), "pause", "--minutes", "30"], now=NOW_TS, tz=EST) == 0
+    )
+    assert (pace_dir / BUSY_FILE).exists()
+    assert pace_cli.main(["--dir", str(pace_dir), "resume"], now=NOW_TS + 60.0, tz=EST) == 0
+
+    # Explicit `off` deletes both busy.json and leftover busy.json.tmp.*.
+    assert pace_cli.main(["--dir", str(pace_dir), "off"], now=NOW_TS + 120.0, tz=EST) == 0
+    assert not (pace_dir / BUSY_FILE).exists()
+    assert not tmp_leftover.exists()
+
+    # Resume, re-export on day 3 after 2 earlier pause days in the 7-day window ->
+    # NFR-004 turns pace off and deletes busy.json + leftover .tmp.* too.
+    day3_dt = NOW_DT + timedelta(days=2)
+    day3_ts = day3_dt.timestamp()
+    assert pace_cli.main(["--dir", str(pace_dir), "resume"], now=day3_ts, tz=EST) == 0
+    _write_source(src, [], generated_at=_iso(day3_dt))
+    assert export_busy(pace_dir, now=day3_ts) is True
+    tmp_leftover_2 = pace_dir / f"{BUSY_FILE}.tmp"
+    tmp_leftover_2.write_text("{", encoding="utf-8")
+    with PaceStore(pace_dir) as store:
+        # Today (NOW_DT) is already recorded; add NOW_DT + 1 day so day3_dt is the 3rd day.
+        store.record_pause_day((NOW_DT + timedelta(days=1)).strftime("%Y-%m-%d"), "paused")
+
+    assert (
+        pace_cli.main(
+            ["--dir", str(pace_dir), "pause", "--minutes", "60"],
+            now=day3_ts + 60.0,
+            tz=EST,
+        )
+        == 0
+    )
+    with PaceStore(pace_dir) as store:
+        assert store.load_state().off is True
+    assert not (pace_dir / BUSY_FILE).exists()
+    assert not tmp_leftover_2.exists()
+    assert load_config(pace_dir).calendar_source_path == str(src)
+
+
+def test_daily_expire_deletes_busy_json_older_than_one_day_even_during_h1(
+    tmp_path: Path,
+) -> None:
+    """FR-016: daily cleaning deletes busy.json > 1 day old, even while H1 holds rows."""
+    src = _write_source(tmp_path / "src.json", [], generated_at=_iso(NOW_DT))
+    pace_dir = _init_pace_dir(tmp_path, src)
+    assert export_busy(pace_dir, now=NOW_TS) is True
+    busy_path = pace_dir / BUSY_FILE
+
+    # Exactly 1 day old: kept.
+    with PaceStore(pace_dir) as store:
+        store.expire(NOW_TS + 86_400.0, tz=EST)
+    assert busy_path.exists()
+
+    # More than 1 day old: deleted (even while H1 is active and holding decision rows).
+    h1_cfg = PaceConfig(
+        calendar_source_path=str(src),
+        h1_active=True,
+        h1_started_at=NOW_TS,
+    )
+    with PaceStore(pace_dir) as store:
+        store.expire(NOW_TS + 86_401.0, config=h1_cfg, tz=EST)
+    assert not busy_path.exists()
+
+    # Corrupt busy.json + old leftover .tmp.* fall back to mtime and are deleted past 1 day;
+    # a fresh .tmp.* is left alone; a symlink is never unlinked.
+    busy_path.write_text("{corrupt", encoding="utf-8")
+    old_tmp = pace_dir / f"{BUSY_FILE}.tmp.1111.aaaa"
+    old_tmp.write_text("{", encoding="utf-8")
+    fresh_tmp = pace_dir / f"{BUSY_FILE}.tmp.2222.bbbb"
+    fresh_tmp.write_text("{", encoding="utf-8")
+    os.utime(busy_path, (NOW_TS - 86_401.0, NOW_TS - 86_401.0))
+    os.utime(old_tmp, (NOW_TS - 86_401.0, NOW_TS - 86_401.0))
+    os.utime(fresh_tmp, (NOW_TS, NOW_TS))
+    with PaceStore(pace_dir) as store:
+        store.expire(NOW_TS, tz=EST)
+    assert not busy_path.exists()
+    assert not old_tmp.exists()
+    assert fresh_tmp.exists()
+    fresh_tmp.unlink()
+
+    victim = tmp_path / "victim.json"
+    victim.write_text("keep", encoding="utf-8")
+    busy_path.symlink_to(victim)
+    with PaceStore(pace_dir) as store:
+        store.expire(NOW_TS + 2 * 86_400.0, tz=EST)
+    assert busy_path.is_symlink()
+    assert victim.read_text(encoding="utf-8") == "keep"
