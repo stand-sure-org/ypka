@@ -1,8 +1,8 @@
 # Decision: pace, a module that knows when to nudge
 
-**Version:** 0.1 (draft for review by the group)
+**Version:** 0.2 (after one round of independent review)
 **Date:** 2026-12-30
-**Changes:** v0.1: first version, from the owner's brief of 2026-12-30.
+**Changes:** v0.2: D13 to D15, D8 and D9 made exact, Q1 changed to one in two, Q3 added (`reviews/delphi-2026-12-30.md`). v0.1: first version, from the owner's brief of 2026-12-30.
 
 ## Use case
 Someone who works at a Mac forgets to take breaks, to eat, and to stop. Pace notices from how the Mac is used and
@@ -26,11 +26,14 @@ Two hypotheses, either of which may be false:
 | D5 | **Breaks first.** A week of use, then the day's total, then meals. Pomodoro, a morning plan, a weekly review and chores come later, if wanted. | Agents, proposed |
 | D6 | **Rules before learning.** The first version has no model. Learning is tried only on outcomes it recorded. | Agents, proposed |
 | D7 | **Success is a break, not a click.** Closing a nudge says nothing about whether the person got up. | Agents, proposed |
-| D8 | **It stands alone.** No other service is needed. A macOS notification is the default; NudgeHound is used when present. | Agents, proposed |
-| D9 | **No personal figures in this public repository:** no hours, breaks, meals or counts of a real person, as in email's D14. | Agents, proposed |
+| D8 | **It stands alone.** No other service is needed, SeeSaw included. A macOS notification is the default; NudgeHound is used when present. | Agents, proposed |
+| D9 | **No personal figures in this public repository:** no hours, breaks, meals or counts of a real person, as in the email module's decisions. What may be published is a short list in SPEC, not a judgment each time. | Agents, proposed |
 | D10 | **Habits, not health.** It makes no medical claim and gives no medical advice. | Agents, proposed |
 | D11 | **Two reminders for one thing are a bug.** An older job of the owner's stops when its replacement starts, and only with the owner's yes. | Agents, proposed |
 | D12 | **No nudge about email** while email's live test runs: it would change what the test measures. | Agents, proposed |
+| D13 | **Score by what was decided, not by what was seen.** NudgeHound does not say through its folder whether a nudge appeared. Comparing "chose to nudge" with "chose to hold back" is fair without knowing. | Agents, proposed |
+| D14 | **Keep little, and not for long.** Even without content, a log of breaks shows when someone works, sleeps and is away. | Agents, proposed |
+| D15 | **One dog per nudge.** NudgeHound's habit of coming back is turned off for pace's nudges. | Agents, proposed |
 
 "Proposed" means open to the group now and to the owner's veto always.
 
@@ -50,5 +53,6 @@ Two hypotheses, either of which may be false:
 
 | ID | Question | Until answered |
 |---|---|---|
-| Q1 | May pace hold back some nudges at random, about one in three, so that H1 can be tested? | None is held back, and H1 is not tested |
+| Q1 | May pace hold back some nudges at random, one in two, so that H1 can be tested? It would take up to 12 weeks | None is held back, and H1 is not tested |
 | Q2 | Which older reminders should stop when pace replaces them? | They keep running and pace does not cover their subject |
+| Q3 | May pace also read a yes or no from macOS for "something keeps the display awake"? It may tell a video or a call from an empty chair. The name of the app is not read. | It is not read or tried |
