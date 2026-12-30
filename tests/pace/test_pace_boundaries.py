@@ -34,6 +34,8 @@ FORBIDDEN_IMPORTS = frozenset(
         "ctypes",
     }
 )
+# Only to start Apple's notification tool; the test below holds it to that.
+ALLOWED_HERE = {"nudge.py": {"subprocess"}}
 
 
 def _pace_files() -> list[Path]:
@@ -43,16 +45,15 @@ def _pace_files() -> list[Path]:
 
 
 def test_only_safe_stdlib_and_self_imports() -> None:
-    allowed_stdlib = set(sys.stdlib_module_names) - FORBIDDEN_IMPORTS
     for path in _pace_files():
+        forbidden = FORBIDDEN_IMPORTS - ALLOWED_HERE.get(path.name, set())
+        allowed_stdlib = set(sys.stdlib_module_names) - forbidden
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     root = alias.name.split(".")[0]
-                    assert root not in FORBIDDEN_IMPORTS, (
-                        f"{path.name}: forbidden import {alias.name!r}"
-                    )
+                    assert root not in forbidden, f"{path.name}: forbidden import {alias.name!r}"
                     assert root in allowed_stdlib or alias.name.startswith("ypka.pace"), (
                         f"{path.name}: disallowed import {alias.name!r}"
                     )
@@ -61,10 +62,58 @@ def test_only_safe_stdlib_and_self_imports() -> None:
                     continue
                 module = node.module or ""
                 root = module.split(".")[0]
-                assert root not in FORBIDDEN_IMPORTS, f"{path.name}: forbidden import {module!r}"
+                assert root not in forbidden, f"{path.name}: forbidden import {module!r}"
                 assert root in allowed_stdlib or module.startswith("ypka.pace"), (
                     f"{path.name}: disallowed from-import {module!r}"
                 )
+
+
+def _starts_only_osascript(source: str) -> bool:
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] in {"subprocess", "os"}:
+            return False
+        if isinstance(n, ast.Import) and any(a.name == "subprocess" and a.asname for a in n.names):
+            return False
+    names = [n for n in nodes if isinstance(n, ast.Name) and n.id == "subprocess"]
+    uses = [n for n in nodes if isinstance(n, ast.Attribute) and n.value in names]
+    if len(uses) != len(names) or {u.attr for u in uses} - {"run", "DEVNULL", "SubprocessError"}:
+        return False  # also catches ``sp = subprocess``
+    runs = [n for n in nodes if isinstance(n, ast.Call) and n.func in uses]
+    if len(runs) != 1 or len([u for u in uses if u.attr == "run"]) != 1:
+        return False
+    keywords = {k.arg for k in runs[0].keywords}
+    args = runs[0].args
+    return (
+        keywords <= {"check", "timeout", "stdout", "stderr"}
+        and len(args) == 1
+        and isinstance(args[0], ast.List)
+        and isinstance(args[0].elts[0], ast.Constant)
+        and args[0].elts[0].value == "/usr/bin/osascript"
+    )
+
+
+def test_nudge_starts_only_apples_notification_tool() -> None:
+    assert _starts_only_osascript((PACE_DIR / "nudge.py").read_text())
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from subprocess import Popen",
+        "import subprocess as sp",
+        "import subprocess\nsp = subprocess\nsp.run(['x'])",
+        "import subprocess\nr = subprocess.run\nr(['x'])",
+        "import subprocess\nsubprocess.run(['/usr/bin/osascript'], executable='x')",
+        "import subprocess\nsubprocess.run(['/usr/bin/osascript'], **more)",
+        "import subprocess\nsubprocess.run(['/usr/bin/osascript'], shell=True)",
+        "import subprocess\nsubprocess.run(['/usr/bin/nc'])",
+        "from os import system",
+    ],
+)
+def test_the_exception_cannot_be_stretched(source: str) -> None:
+    assert not _starts_only_osascript(source)
 
 
 def test_busy_span_has_only_start_and_end_fields() -> None:
