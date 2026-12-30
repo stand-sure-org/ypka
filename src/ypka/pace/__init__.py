@@ -10,6 +10,8 @@ from ypka.pace.h1 import (
     FirstWeekFeasibility,
     H1AlreadyScored,
     H1NotReady,
+    H1NotScored,
+    H1NotStarted,
     H1Progress,
     LocalH1Report,
     any_annoyance_stop,
@@ -21,6 +23,7 @@ from ypka.pace.h1 import (
     format_local_h1,
     h1_progress,
     score_h1_once,
+    start_h1,
     store_progress,
 )
 from ypka.pace.public import H1Outcome, PublicH1Summary, format_public_h1
@@ -60,6 +63,8 @@ __all__ = [
     "FirstWeekFeasibility",
     "H1AlreadyScored",
     "H1NotReady",
+    "H1NotScored",
+    "H1NotStarted",
     "H1Outcome",
     "H1Progress",
     "LocalH1Report",
@@ -93,6 +98,7 @@ __all__ = [
     "locked",
     "save_config",
     "score_h1_once",
+    "start_h1",
     "status",
     "store_progress",
     "why",

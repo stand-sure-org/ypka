@@ -20,7 +20,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Protocol
 
-from ypka.pace.config import PaceConfig, ensure_pace_dir, load_config
+from ypka.pace.config import H1_HORIZON_SECONDS, PaceConfig, ensure_pace_dir, load_config
 from ypka.pace.nudge import Nudger, new_id, pick
 from ypka.pace.rules import Coin, PaceRules
 from ypka.pace.signals import SignalUnavailable, SleepMeter, idle_seconds, is_locked
@@ -87,7 +87,14 @@ class Loop:
                 self._slept = 0.0
                 return  # and nothing was read
             paused = stored.paused_until is not None and stored.paused_until > now
-            rules = PaceRules(config.settings, state=stored.state, tz=self._tz, coin=self._coin)
+            settings = config.settings
+            hold_back_ended = config.h1_scored_at is not None or (
+                config.h1_started_at is not None
+                and now >= config.h1_started_at + H1_HORIZON_SECONDS
+            )
+            if settings.hold_back_pairs and hold_back_ended:
+                settings = dataclasses.replace(settings, hold_back_pairs=False)
+            rules = PaceRules(settings, state=stored.state, tz=self._tz, coin=self._coin)
             result = rules.step(
                 Sample(
                     now=now,

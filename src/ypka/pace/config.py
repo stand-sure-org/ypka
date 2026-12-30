@@ -27,6 +27,8 @@ MARKER_BYTES = b"ypka-pace\n"
 DEFAULT_RETENTION_DAYS = 14
 MIN_RETENTION_DAYS = 7
 """NFR-004 counts pauses over 7 days, so nothing may expire before that."""
+H1_HORIZON_DAYS = 12 * 7
+H1_HORIZON_SECONDS = H1_HORIZON_DAYS * 86_400.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,13 +39,22 @@ class PaceConfig:
     excluded_calendars: tuple[str, ...] = ()
     retention_days: int = DEFAULT_RETENTION_DAYS
     h1_active: bool = False
+    h1_started_at: float | None = None
     h1_scored_at: float | None = None
 
     def __post_init__(self) -> None:
         if self.retention_days < MIN_RETENTION_DAYS:
             raise ValueError(f"retention_days must be at least {MIN_RETENTION_DAYS}")
+        if self.h1_started_at is not None and not math.isfinite(self.h1_started_at):
+            raise ValueError("h1_started_at must be finite")
         if self.h1_scored_at is not None and not math.isfinite(self.h1_scored_at):
             raise ValueError("h1_scored_at must be finite")
+        if (
+            self.h1_started_at is not None
+            and self.h1_scored_at is not None
+            and self.h1_scored_at < self.h1_started_at
+        ):
+            raise ValueError("h1_scored_at cannot precede h1_started_at")
         if any(not isinstance(c, str) or not c.strip() for c in self.excluded_calendars):
             raise ValueError("excluded_calendars entries must be non-empty strings")
 
@@ -227,6 +238,7 @@ def _parse_config(data: dict[str, Any]) -> PaceConfig:
         "excluded_calendars",
         "retention_days",
         "h1_active",
+        "h1_started_at",
         "h1_scored_at",
     }
     unknown = set(data) - allowed_top
@@ -267,6 +279,14 @@ def _parse_config(data: dict[str, Any]) -> PaceConfig:
     if not isinstance(excl_raw, list) or not all(isinstance(x, str) for x in excl_raw):
         raise ValueError("excluded_calendars must be a list of strings")
 
+    started_raw = data.get("h1_started_at")
+    if started_raw is None:
+        h1_started_at = None
+    elif type(started_raw) in (int, float):
+        h1_started_at = float(started_raw)
+    else:
+        raise ValueError("h1_started_at must be a number")
+
     scored_raw = data.get("h1_scored_at")
     if scored_raw is None:
         h1_scored_at = None
@@ -280,6 +300,7 @@ def _parse_config(data: dict[str, Any]) -> PaceConfig:
         excluded_calendars=tuple(excl_raw),
         retention_days=_req_int(data, "retention_days", DEFAULT_RETENTION_DAYS),
         h1_active=_req_bool(data, "h1_active", False),
+        h1_started_at=h1_started_at,
         h1_scored_at=h1_scored_at,
     )
 
@@ -344,6 +365,8 @@ def _format_toml(config: PaceConfig) -> str:
         f"retention_days = {config.retention_days}",
         f"h1_active = {'true' if config.h1_active else 'false'}",
     ]
+    if config.h1_started_at is not None:
+        lines.append(f"h1_started_at = {config.h1_started_at}")
     if config.h1_scored_at is not None:
         lines.append(f"h1_scored_at = {config.h1_scored_at}")
     if config.excluded_calendars:

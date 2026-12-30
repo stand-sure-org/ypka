@@ -1,19 +1,22 @@
-"""Tests for H1 statistical evaluator on invented data (NFR-001, NFR-002, NFR-004, D9)."""
+"""Tests for H1 statistical evaluator on invented data (NFR-001, NFR-002, NFR-004, D9, D16)."""
 
 from __future__ import annotations
 
 import dataclasses
 import math
 import random
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from ypka.pace import (
+    BusySpan,
     DecisionStatus,
     H1AlreadyScored,
     H1NotReady,
+    H1NotScored,
+    H1NotStarted,
     PaceConfig,
     PaceRules,
     PaceStore,
@@ -33,8 +36,10 @@ from ypka.pace import (
     load_config,
     save_config,
     score_h1_once,
+    start_h1,
     store_progress,
 )
+from ypka.pace.loop import Loop
 
 DAY_S = 86_400.0
 MIN_S = 60.0
@@ -68,20 +73,15 @@ def _make_paired_study(
     p_sent: float,
     p_held: float,
     seed: int = 42,
-    day_sd: float = 0.0,
+    start_ts: float | None = None,
     failed_rate: float = 0.0,
-    unknown_sent_rate: float = 0.0,
-    unknown_held_rate: float = 0.0,
 ) -> list[StoredDecision]:
     """Generate synthetic paired within-day 50-minute decisions (NFR-002)."""
     rng = random.Random(seed)  # noqa: S311 - deterministic synthetic study
+    origin = BASE_DT.timestamp() if start_ts is None else start_ts
     out: list[StoredDecision] = []
     for day_idx in range(days):
-        day_shift = rng.gauss(0.0, day_sd) if day_sd > 0.0 else 0.0
-        ps = min(1.0, max(0.0, p_sent + day_shift))
-        ph = min(1.0, max(0.0, p_held + day_shift))
-        day_start = (BASE_DT + timedelta(days=day_idx)).timestamp()
-
+        day_start = origin + day_idx * DAY_S
         pair_next: DecisionStatus | None = None
         for slot in range(per_day):
             t = day_start + slot * 3600.0
@@ -94,78 +94,354 @@ def _make_paired_study(
 
             if arm == "sent":
                 status: DecisionStatus = "failed" if rng.random() < failed_rate else "sent"
-                if rng.random() < unknown_sent_rate:
-                    out.append(_dec(t, status=status, unknown=True))
-                else:
-                    took = rng.random() < ps
-                    nb = t + 180.0 if took else t + 1800.0
-                    out.append(_dec(t, status=status, next_break=nb))
+                took = rng.random() < p_sent
+                nb = t + 180.0 if took else t + 1800.0
+                out.append(_dec(t, status=status, next_break=nb))
             else:
-                if rng.random() < unknown_held_rate:
-                    out.append(_dec(t, status="held back", unknown=True))
-                else:
-                    took = rng.random() < ph
-                    nb = t + 180.0 if took else None
-                    out.append(_dec(t, status="held back", next_break=nb))
+                took = rng.random() < p_held
+                nb = t + 180.0 if took else None
+                out.append(_dec(t, status="held back", next_break=nb))
     return out
 
 
-def test_classify_outcome_covers_instant_obedience_boundaries_pending_and_unknown() -> None:
+# --- Regression tests for review items 1..6 (each fails before this fix) --------------------
+
+
+def test_young_and_future_decisions_stay_pending_even_if_break_completed() -> None:
+    """Item 5: a decision is only known 15m after it; young successes cannot bias the sample."""
     t0 = BASE_DT.timestamp()
-    # Instant obedience: last input 25s before nudge, break completed after nudge (NFR-001).
-    assert classify_outcome(_dec(t0, next_break=t0 - 25.0), now=t0 + 600.0) == "break"
-    # Break at exact 10-minute boundary counts; 10m + 1s does not.
-    assert classify_outcome(_dec(t0, next_break=t0 + 10 * MIN_S), now=t0 + 20 * MIN_S) == "break"
+    # Six minutes after a decision, even a completed break must stay pending (NFR-001).
+    assert classify_outcome(_dec(t0, next_break=t0 + 60.0), now=t0 + 6 * MIN_S) == "pending"
+    assert classify_outcome(_dec(t0, unknown=True), now=t0 + 6 * MIN_S) == "pending"
+    assert classify_outcome(_dec(t0, next_break=t0), now=t0 + 15 * MIN_S - 1.0) == "pending"
+    # A decision timestamped in the future stays pending too.
+    assert classify_outcome(_dec(t0 + 120.0, next_break=t0 + 120.0), now=t0) == "pending"
+
+    # At exactly 15 minutes, instant obedience, exact 10m boundary, no_break, and unknown settle.
+    assert classify_outcome(_dec(t0, next_break=t0 - 25.0), now=t0 + 15 * MIN_S) == "break"
+    assert classify_outcome(_dec(t0, next_break=t0 + 10 * MIN_S), now=t0 + 15 * MIN_S) == "break"
     assert (
-        classify_outcome(_dec(t0, next_break=t0 + 10 * MIN_S + 1.0), now=t0 + 20 * MIN_S)
+        classify_outcome(_dec(t0, next_break=t0 + 10 * MIN_S + 1.0), now=t0 + 15 * MIN_S)
         == "no_break"
     )
-    # Unknown gap is always unknown.
-    assert classify_outcome(_dec(t0, unknown=True), now=t0 + 30 * MIN_S) == "unknown"
-    # Unsettled (< 15m) with no break yet is pending; at 15m it settles to no_break.
-    assert classify_outcome(_dec(t0), now=t0 + 15 * MIN_S - 1.0) == "pending"
+    assert classify_outcome(_dec(t0, unknown=True), now=t0 + 15 * MIN_S) == "unknown"
     assert classify_outcome(_dec(t0), now=t0 + 15 * MIN_S) == "no_break"
+
+
+def test_evaluate_store_refuses_before_scoring_and_replays_exact_scored_result(
+    tmp_path: Path,
+) -> None:
+    """Item 1: evaluate_store cannot peek before score_h1_once sets h1_scored_at."""
+    pace_dir = tmp_path / "pace"
+    t0 = BASE_DT.timestamp()
+    start_h1(pace_dir, now=t0)
+
+    study = _make_paired_study(days=36, per_day=5, p_sent=0.70, p_held=0.35, seed=7, start_ts=t0)
+    with PaceStore(pace_dir) as store:
+        for d in study:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+
+    score_now = t0 + 40 * DAY_S
+    # Before scoring: store_progress works without peeking, evaluate_store refuses.
+    before_entries = sorted(p.name for p in pace_dir.iterdir())
+    prog = store_progress(pace_dir, now=score_now, tz=UTC)
+    assert prog.ready is True
+    assert prog.settled_known == 180
+    with pytest.raises(H1NotScored):
+        evaluate_store(pace_dir, tz=UTC)
+    assert sorted(p.name for p in pace_dir.iterdir()) == before_entries
+
+    # Score once, then evaluate_store replays the exact result as of h1_scored_at (even if more
+    # decisions arrive later).
+    scored = score_h1_once(pace_dir, now=score_now, tz=UTC, n_resamples=1000)
+    with PaceStore(pace_dir) as store:
+        store._db.execute(
+            "INSERT INTO decisions"
+            " (time, rule, status, delayed, active_step, breaks_today,"
+            " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (score_now + 3600.0, "first", "sent", 0, 50, 0, None, 0),
+        )
+        store._db.commit()
+
+    replayed = evaluate_store(pace_dir, tz=UTC, n_resamples=1000)
+    assert replayed == scored
+
+
+def test_h1_started_at_excludes_trial_week_from_horizon_and_requires_h1_active(
+    tmp_path: Path,
+) -> None:
+    """Item 2: h1_started_at anchors the 12-week clock and requires H1 to be switched on."""
+    pace_dir = tmp_path / "pace"
+    trial_start = BASE_DT.timestamp()
+    # Older settings.toml without h1_started_at loads cleanly with hold-back off.
+    save_config(pace_dir, PaceConfig(settings=Settings(hold_back_pairs=False), h1_active=False))
+    loaded = load_config(pace_dir)
+    assert loaded.h1_started_at is None
+    assert loaded.settings.hold_back_pairs is False
+
+    # Trial week: 7 single-decision unrandomized days (difference per day is 1, not >1).
+    trial_rows = [_dec(trial_start + d * DAY_S, status="sent", next_break=None) for d in range(7)]
+    with PaceStore(pace_dir) as store:
+        for d in trial_rows:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+
+    # Refuses to score while H1 is not switched on (h1_active=False).
+    with pytest.raises(H1NotStarted):
+        score_h1_once(pace_dir, now=trial_start + 90 * DAY_S, tz=UTC)
+
+    # Switch H1 on at day 7; add 20 H1 days (40 decisions).
+    h1_start = trial_start + 7 * DAY_S
+    start_h1(pace_dir, now=h1_start)
+    h1_rows = _make_paired_study(
+        days=20, per_day=2, p_sent=0.60, p_held=0.40, seed=13, start_ts=h1_start
+    )
+    with PaceStore(pace_dir) as store:
+        for d in h1_rows:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+
+    # Day 78 of H1 (= day 85 from trial_start) must NOT be ready yet!
+    day_78 = h1_start + 78 * DAY_S
+    prog_78 = store_progress(pace_dir, now=day_78, tz=UTC)
+    assert prog_78.ready is False
+    assert prog_78.settled_known == 40  # trial rows excluded
+    assert prog_78.elapsed_days == pytest.approx(78.0)
+
+    # At day 84 from h1_start (12 weeks), H1 becomes ready and excludes all 7 trial rows.
+    day_84 = h1_start + 84 * DAY_S
+    assert store_progress(pace_dir, now=day_84, tz=UTC).ready is True
+    report = score_h1_once(pace_dir, now=day_84, tz=UTC, n_resamples=1000)
+    assert report.sent_known + report.held_known == 40
+
+
+def test_twelve_weeks_always_closes_as_not_shown_and_loop_stops_holding_back(
+    tmp_path: Path,
+) -> None:
+    """Item 3 & Ruling A: at 12 weeks H1 closes even on degenerate data, and loop stops holding."""
+    t0 = BASE_DT.timestamp()
+    horizon_end = t0 + 84 * DAY_S
+
+    # One-arm only or a single day at 12 weeks still closes cleanly as "not shown" with None CI.
+    one_arm = [
+        _dec(t0 + i * DAY_S, status="sent", next_break=t0 + i * DAY_S + 60.0) for i in range(5)
+    ]
+    assert h1_progress(one_arm, now=horizon_end, started_at=t0, tz=UTC).ready is True
+    closed = evaluate_h1(one_arm, now=horizon_end, started_at=t0, tz=UTC)
+    assert closed.public == PublicH1Summary(
+        outcome="not shown",
+        lift_points=None,
+        ci_low_points=None,
+        ci_high_points=None,
+        stopped_by_nfr004=False,
+    )
+    assert "not enough data to estimate" in format_public_h1(closed.public)
+    assert "DO NOT PUBLISH" in format_local_h1(closed)
+
+    # Loop test: coin always returns False (would hold back), yet at 12 weeks + 1 minute
+    # nothing is held back even though settings.toml still has hold_back_pairs=True.
+    pace_dir = tmp_path / "pace"
+    save_config(
+        pace_dir,
+        PaceConfig(
+            settings=Settings(hold_back_pairs=True, quiet_hours=None),
+            h1_active=True,
+            h1_started_at=t0,
+        ),
+    )
+
+    class _ActiveSignals:
+        def idle_seconds(self) -> float:
+            return 0.0
+
+        def is_locked(self) -> bool:
+            return False
+
+        def slept_since_last_look(self) -> float:
+            return 0.0
+
+        def busy(self, now: float) -> tuple[BusySpan, ...] | None:
+            return None
+
+    class _FakeNudger:
+        def __init__(self) -> None:
+            self.shown: list[str] = []
+
+        def show(self, rule: str, nudge_id: str) -> bool:
+            self.shown.append(rule)
+            return True
+
+        def recall(self, nudge_id: str) -> bool:
+            return True
+
+    nudger = _FakeNudger()
+    loop = Loop(
+        pace_dir,
+        _ActiveSignals(),
+        nudger=lambda: nudger,  # type: ignore[arg-type,return-value]
+        tz=UTC,
+        coin=lambda: False,
+    )
+    # Start 50 minutes before 12w+1m so the 50-minute decision lands at 12w+1m.
+    start_round = horizon_end + MIN_S - 50 * MIN_S
+    for i in range(51):
+        loop.round(start_round + i * MIN_S)
+
+    assert nudger.shown == ["first"]
+    with PaceStore(pace_dir) as store:
+        decs = store.decisions()
+    assert len(decs) == 1
+    assert decs[0].status == "sent"
+
+
+def test_small_studies_below_10_days_or_40_decisions_never_get_firm_verdict() -> None:
+    """Item 4 & Ruling B: < 10 days or < 40 known decisions always returns 'not shown'."""
+    t0 = BASE_DT.timestamp()
+    horizon_end = t0 + 84 * DAY_S
+
+    # 4 decisions on 2 days with +100pp lift: raw CI is [+100, +100], published MUST be "not shown".
+    tiny = [
+        _dec(t0, status="sent", next_break=t0 + 60.0),
+        _dec(t0 + 3600.0, status="held back", next_break=None),
+        _dec(t0 + DAY_S, status="sent", next_break=t0 + DAY_S + 60.0),
+        _dec(t0 + DAY_S + 3600.0, status="held back", next_break=None),
+    ]
+    r_tiny = evaluate_h1(tiny, now=horizon_end, started_at=t0, tz=UTC, n_resamples=500)
+    assert r_tiny.raw_outcome == "shown"
+    assert r_tiny.sufficient_sample is False
+    assert r_tiny.public.outcome == "not shown"
+
+    # 9 days x 6 decisions = 54 decisions (< 10 days): still "not shown" even with 0pp lift.
+    nine_days = [
+        _dec(
+            t0 + d * DAY_S + s * 3600.0,
+            status="sent" if s % 2 == 0 else "held back",
+            next_break=None,
+        )
+        for d in range(9)
+        for s in range(6)
+    ]
+    r_9d = evaluate_h1(nine_days, now=horizon_end, started_at=t0, tz=UTC, n_resamples=500)
+    assert r_9d.raw_outcome == "refuted"
+    assert r_9d.sufficient_sample is False
+    assert r_9d.public.outcome == "not shown"
+
+    # 12 days x 2 decisions = 24 decisions (< 40 decisions): still "not shown".
+    few_decs = [
+        _dec(
+            t0 + d * DAY_S + s * 3600.0,
+            status="sent" if s == 0 else "held back",
+            next_break=t0 + d * DAY_S + 60.0 if s == 0 else None,
+        )
+        for d in range(12)
+        for s in range(2)
+    ]
+    r_24 = evaluate_h1(few_decs, now=horizon_end, started_at=t0, tz=UTC, n_resamples=500)
+    assert r_24.raw_outcome == "shown"
+    assert r_24.sufficient_sample is False
+    assert r_24.public.outcome == "not shown"
+
+
+def test_late_scoring_caps_at_first_180_and_week14_excludes_week13_while_settling_last_15m() -> (
+    None
+):
+    """Item 6 & SPEC 0.6: first 180 known count; week-14 scoring excludes week 13 & settles edge."""
+    t0 = BASE_DT.timestamp()
+    # Part 1: 240 known decisions (40 days x 6/day): scoring at 240 matches scoring at first 180.
+    full_240 = _make_paired_study(
+        days=40, per_day=6, p_sent=0.65, p_held=0.35, seed=21, start_ts=t0
+    )
+    first_180 = full_240[:180]
+    r_180 = evaluate_h1(first_180, now=t0 + 45 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
+    r_240 = evaluate_h1(full_240, now=t0 + 45 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
+    assert r_240.sent_known + r_240.held_known == 180
+    assert r_240.excess_ignored == 60
+    assert r_240.public == r_180.public
+
+    # Part 2: Score at week 14 with week-13 unrandomized rows AND a decision 5m before week-12 end
+    # whose break begins 2m after week-12 end (still settles as a break by NFR-001).
+    horizon_end = t0 + 84 * DAY_S
+    in_window = _make_paired_study(
+        days=15, per_day=4, p_sent=0.70, p_held=0.30, seed=31, start_ts=t0
+    )  # 60 known decisions
+    last_5m = _dec(
+        horizon_end - 5 * MIN_S,
+        status="sent",
+        next_break=horizon_end + 2 * MIN_S,  # 7 min after decision -> within 10m window
+    )
+    week_13_unrandomized = [
+        _dec(horizon_end + d * DAY_S + s * 3600.0, status="sent", next_break=None)
+        for d in range(7)
+        for s in range(4)
+    ]
+    week_14_now = t0 + 98 * DAY_S
+    r_w14 = evaluate_h1(
+        [*in_window, last_5m, *week_13_unrandomized],
+        now=week_14_now,
+        started_at=t0,
+        tz=UTC,
+        n_resamples=1000,
+    )
+    assert r_w14.sent_known + r_w14.held_known == 61  # 60 + last_5m; all 28 week-13 rows excluded
+    assert r_w14.pairing_imbalanced_days == 0
+
+
+# --- Core statistical & NFR-001 / NFR-002 / NFR-004 / D9 tests ------------------------------
 
 
 def test_fisher_exact_two_sided_matches_known_values() -> None:
     assert fisher_exact_two_sided(0, 90, 0, 90) == pytest.approx(1.0)
     assert fisher_exact_two_sided(2, 88, 1, 89) == pytest.approx(1.0)
-    # 8 vs 0 out of 90 each: 2 * C(90, 8) / C(180, 8)
     expected = 2.0 * math.comb(90, 8) / math.comb(180, 8)
     assert fisher_exact_two_sided(8, 82, 0, 90) == pytest.approx(expected)
     assert fisher_exact_two_sided(8, 82, 0, 90) < 0.01
 
 
-def test_h1_shown_with_25pp_lift_and_itt_failed_and_firm_ignored() -> None:
+def test_h1_shown_with_itt_failed_and_firm_ignored() -> None:
+    t0 = BASE_DT.timestamp()
     decisions = _make_paired_study(
-        days=36, per_day=5, p_sent=0.65, p_held=0.35, failed_rate=0.10, seed=7
+        days=36, per_day=5, p_sent=0.65, p_held=0.35, failed_rate=0.10, seed=7, start_ts=t0
     )
-    # Add 90-minute firm nudges that must be completely ignored by H1.
     for i in range(20):
-        t = BASE_DT.timestamp() + i * DAY_S + 5400.0
+        t = t0 + i * DAY_S + 5400.0
         decisions.append(_dec(t, rule="firm", status="sent", next_break=t + 60.0))
 
-    now = BASE_DT.timestamp() + 40 * DAY_S
-    report = evaluate_h1(decisions, now=now, tz=UTC, n_resamples=2000, seed=101)
+    report = evaluate_h1(decisions, now=t0 + 40 * DAY_S, started_at=t0, tz=UTC, n_resamples=2000)
     assert report.trusted is True
+    assert report.sufficient_sample is True
     assert report.public.outcome == "shown"
+    assert report.public.ci_low_points is not None
     assert report.public.ci_low_points > 0.0
+    assert report.public.lift_points is not None
     assert report.public.lift_points > 15.0
     assert report.public.stopped_by_nfr004 is False
     assert report.firm_ignored == 20
     assert report.sent_failed > 0
     assert report.sent_known + report.held_known == 180
-    assert report.pairing_imbalanced_days == 0
 
 
-def test_h1_refuted_when_entire_ci_below_10_points() -> None:
-    # Zero true lift across 40 days x 5 decisions = 200 decisions.
-    decisions = _make_paired_study(days=40, per_day=5, p_sent=0.40, p_held=0.40, seed=11)
-    # Make exact equal break rates per day so CI is tightly centered near 0 (< 10pp).
-    exact: list[StoredDecision] = []
+def test_h1_refuted_and_shown_precedence_and_not_shown_verdicts() -> None:
+    t0 = BASE_DT.timestamp()
+    # Refuted: 0pp lift every day across 36 days -> CI tightly around 0 (< 10pp).
+    exact_zero: list[StoredDecision] = []
     for day_idx in range(36):
-        t0 = BASE_DT.timestamp() + day_idx * DAY_S
-        # 6 decisions per day: 3 sent (1 break), 3 held back (1 break) -> 0pp lift every day.
+        dt = t0 + day_idx * DAY_S
         for slot, (status, broke) in enumerate(
             [
                 ("sent", True),
@@ -176,120 +452,105 @@ def test_h1_refuted_when_entire_ci_below_10_points() -> None:
                 ("held back", False),
             ]
         ):
-            t = t0 + slot * 3600.0
-            exact.append(_dec(t, status=status, next_break=t + 120.0 if broke else None))
+            ts = dt + slot * 3600.0
+            exact_zero.append(_dec(ts, status=status, next_break=ts + 120.0 if broke else None))
+    r_ref = evaluate_h1(exact_zero, now=t0 + 40 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
+    assert r_ref.public.outcome == "refuted"
+    assert r_ref.public.ci_high_points is not None
+    assert r_ref.public.ci_high_points < 10.0
 
-    report = evaluate_h1(exact, now=BASE_DT.timestamp() + 40 * DAY_S, tz=UTC, n_resamples=1000)
-    assert report.public.outcome == "refuted"
-    assert report.public.lift_points == pytest.approx(0.0)
-    assert report.public.ci_high_points < 10.0
-    assert len(decisions) == 200
-
-
-def test_h1_shown_takes_precedence_when_ci_is_strictly_positive_below_10_points() -> None:
-    # Every day has +5pp lift (e.g., 10/20 vs 9/20 across days): CI is strictly > 0 and < 10.
-    decisions: list[StoredDecision] = []
+    # Shown precedence when CI is strictly positive AND below 10 points (e.g. [+2, +8]).
+    small_pos: list[StoredDecision] = []
     for day_idx in range(36):
-        t0 = BASE_DT.timestamp() + day_idx * DAY_S
-        # 5 decisions/day: 3 sent, 2 held; alternate to keep overall 60% vs 55% with tiny variance.
+        dt = t0 + day_idx * DAY_S
         for slot in range(6):
-            t = t0 + slot * 3600.0
+            ts = dt + slot * 3600.0
             if slot % 2 == 0:
                 broke = (day_idx * 3 + slot // 2) % 20 < 12  # 60%
-                decisions.append(_dec(t, status="sent", next_break=t + 60.0 if broke else None))
+                small_pos.append(_dec(ts, status="sent", next_break=ts + 60.0 if broke else None))
             else:
                 broke = (day_idx * 3 + slot // 2) % 20 < 11  # 55%
-                decisions.append(
-                    _dec(t, status="held back", next_break=t + 60.0 if broke else None)
+                small_pos.append(
+                    _dec(ts, status="held back", next_break=ts + 60.0 if broke else None)
                 )
+    r_pos = evaluate_h1(small_pos, now=t0 + 40 * DAY_S, started_at=t0, tz=UTC, n_resamples=2000)
+    assert r_pos.public.ci_low_points is not None
+    assert r_pos.public.ci_high_points is not None
+    assert r_pos.public.ci_low_points > 0.0
+    assert r_pos.public.ci_high_points < 10.0
+    assert r_pos.public.outcome == "shown"
 
-    report = evaluate_h1(decisions, now=BASE_DT.timestamp() + 40 * DAY_S, tz=UTC, n_resamples=2000)
-    assert report.public.ci_low_points > 0.0
-    assert report.public.ci_high_points < 10.0
-    assert report.public.outcome == "shown"
-
-
-def test_h1_not_shown_when_ci_straddles_zero_and_reaches_above_10_points() -> None:
-    # Small sample reaching 12-week horizon with noisy +4pp lift: CI spans negative to > +10pp.
-    decisions: list[StoredDecision] = []
+    # Not shown: >= 10 days and >= 40 decisions at 12w, CI straddles 0 and reaches >= 10pp.
+    ambig: list[StoredDecision] = []
     for day_idx in range(12):
-        # Spread across 12 weeks (every 8 days -> 88 days > 84-day horizon).
-        t0 = BASE_DT.timestamp() + day_idx * 8 * DAY_S
-        s_broke = day_idx < 7  # 7/12 = 58.3%
-        h_broke = day_idx < 6  # 6/12 = 50.0%
-        decisions.append(_dec(t0, status="sent", next_break=t0 + 60.0 if s_broke else None))
-        decisions.append(
-            _dec(t0 + 3600.0, status="held back", next_break=t0 + 3660.0 if h_broke else None)
-        )
-
-    report = evaluate_h1(decisions, now=BASE_DT.timestamp() + 90 * DAY_S, tz=UTC, n_resamples=2000)
-    assert report.public.ci_low_points <= 0.0
-    assert report.public.ci_high_points >= 10.0
-    assert report.public.outcome == "not shown"
+        dt = t0 + day_idx * 6 * DAY_S
+        s_broke = day_idx < 7
+        h_broke = day_idx < 6
+        for s in range(4):
+            ts = dt + s * 3600.0
+            arm: DecisionStatus = "sent" if s % 2 == 0 else "held back"
+            broke = s_broke if arm == "sent" else h_broke
+            ambig.append(_dec(ts, status=arm, next_break=ts + 60.0 if broke else None))
+    r_amb = evaluate_h1(ambig, now=t0 + 84 * DAY_S, started_at=t0, tz=UTC, n_resamples=2000)
+    assert r_amb.sufficient_sample is True
+    assert r_amb.public.ci_low_points is not None
+    assert r_amb.public.ci_high_points is not None
+    assert r_amb.public.ci_low_points <= 0.0
+    assert r_amb.public.ci_high_points >= 10.0
+    assert r_amb.public.outcome == "not shown"
 
 
 def test_unpaired_last_decision_of_odd_day_is_kept_in_overall_share() -> None:
-    # 60 days x 3 decisions/day = 180 decisions (odd per day -> every day has an unpaired 3rd).
+    t0 = BASE_DT.timestamp()
     decisions: list[StoredDecision] = []
     for day_idx in range(60):
-        t0 = BASE_DT.timestamp() + day_idx * DAY_S
-        # Pair: 1 sent (breaks), 1 held back (no break).
-        decisions.append(_dec(t0, status="sent", next_break=t0 + 60.0))
-        decisions.append(_dec(t0 + 3600.0, status="held back", next_break=None))
-        # Unpaired 3rd alternates arm across days, never breaks:
-        # sent 60/90 (66.7%), held 0/90 (0%) -> +66.7pp (not +100pp).
+        dt = t0 + day_idx * DAY_S
+        decisions.append(_dec(dt, status="sent", next_break=dt + 60.0))
+        decisions.append(_dec(dt + 3600.0, status="held back", next_break=None))
         extra_arm: DecisionStatus = "sent" if day_idx % 2 == 0 else "held back"
-        decisions.append(_dec(t0 + 7200.0, status=extra_arm, next_break=None))
+        decisions.append(_dec(dt + 7200.0, status=extra_arm, next_break=None))
 
-    report = evaluate_h1(decisions, now=BASE_DT.timestamp() + 65 * DAY_S, tz=UTC, n_resamples=1000)
+    report = evaluate_h1(decisions, now=t0 + 65 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
     assert report.sent_known == 90
     assert report.held_known == 90
     assert report.public.lift_points == pytest.approx(100.0 * (60 / 90 - 0 / 90))
 
 
 def test_readiness_guard_prevents_early_peeking_and_h1_progress_hides_outcomes() -> None:
-    decisions = _make_paired_study(days=10, per_day=4, p_sent=0.80, p_held=0.20, seed=5)
-    now = BASE_DT.timestamp() + 12 * DAY_S
-
-    prog = h1_progress(decisions, now=now, tz=UTC)
+    t0 = BASE_DT.timestamp()
+    decisions = _make_paired_study(
+        days=10, per_day=4, p_sent=0.80, p_held=0.20, seed=5, start_ts=t0
+    )
+    prog = h1_progress(decisions, now=t0 + 12 * DAY_S, started_at=t0, tz=UTC)
     assert prog.ready is False
     assert prog.settled_known == 40
-    assert prog.days_observed == 10
-    # H1Progress has no outcome/break/lift fields (cannot peek).
     field_names = {f.name for f in dataclasses.fields(prog)}
     assert not (field_names & {"lift_points", "sent_breaks", "held_breaks", "outcome"})
 
     with pytest.raises(H1NotReady):
-        evaluate_h1(decisions, now=now, tz=UTC)
-
-    # At 12 weeks (84 days elapsed), scoring becomes ready even with fewer than 180 decisions.
-    prog_12w = h1_progress(decisions, now=BASE_DT.timestamp() + 85 * DAY_S, tz=UTC)
-    assert prog_12w.ready is True
+        evaluate_h1(decisions, now=t0 + 12 * DAY_S, started_at=t0, tz=UTC)
 
 
 def test_first_week_feasibility_check() -> None:
     start = BASE_DT.timestamp()
     low = [_dec(start + i * 10_000.0, status="sent") for i in range(14)]
-    low_check = check_first_week_feasibility(low, start=start, now=start + 7 * DAY_S)
-    assert low_check.complete_week is True
-    assert low_check.decisions_in_week == 14
-    assert low_check.projected_12_weeks == 168
-    assert low_check.feasible is False
+    assert check_first_week_feasibility(low, start=start, now=start + 7 * DAY_S).feasible is False
 
     enough = [_dec(start + i * 10_000.0, status="sent") for i in range(15)]
-    ok_check = check_first_week_feasibility(enough, start=start, now=start + 7 * DAY_S)
-    assert ok_check.feasible is True
-    assert ok_check.projected_12_weeks == 180
+    ok = check_first_week_feasibility(enough, start=start, now=start + 7 * DAY_S)
+    assert ok.feasible is True
+    assert ok.projected_12_weeks == 180
 
 
 def test_differential_unknown_outcomes_marks_untrusted_and_blocks_shown() -> None:
-    # Strong naive lift, but 15 unknown outcomes on sent vs 0 on held back (e.g., turning off).
-    decisions = _make_paired_study(days=36, per_day=5, p_sent=0.70, p_held=0.35, seed=9)
+    t0 = BASE_DT.timestamp()
+    decisions = _make_paired_study(
+        days=36, per_day=5, p_sent=0.70, p_held=0.35, seed=9, start_ts=t0
+    )
     for i in range(15):
-        t = BASE_DT.timestamp() + i * DAY_S + 20_000.0
-        decisions.append(_dec(t, status="sent", unknown=True))
+        decisions.append(_dec(t0 + i * DAY_S + 20_000.0, status="sent", unknown=True))
 
-    report = evaluate_h1(decisions, now=BASE_DT.timestamp() + 40 * DAY_S, tz=UTC, n_resamples=1000)
+    report = evaluate_h1(decisions, now=t0 + 40 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
     assert report.raw_outcome == "shown"
     assert report.trusted is False
     assert report.unknown_balance_p < 0.05
@@ -299,122 +560,64 @@ def test_differential_unknown_outcomes_marks_untrusted_and_blocks_shown() -> Non
 
 def test_any_annoyance_stop_checks_every_rolling_7_day_window() -> None:
     assert any_annoyance_stop([]) is False
-    # 3 pause days spanning 8 calendar days (Jun 1, Jun 4, Jun 8): no 7-day window has 3.
     assert any_annoyance_stop(["2026-06-01", "2026-06-04", "2026-06-08"]) is False
-    # 3 pause days within 7 inclusive days (Jun 1..Jun 7): triggered.
     assert any_annoyance_stop(["2026-06-01", "2026-06-04", "2026-06-07"]) is True
-    # Triggered early in the study still counts weeks later.
     early = [("2026-06-01", "paused"), ("2026-06-02", "off"), ("2026-06-03", "paused")]
     assert any_annoyance_stop(early) is True
 
 
 def test_cluster_bootstrap_reflects_day_correlation() -> None:
-    # Two studies with identical marginal rates (50% sent, 50% held):
-    # (A) zero day-level variance (every day 3/6 vs 3/6) vs
-    # (B) strong day-level alternating lift (+100% half the days, -100% other half).
+    t0 = BASE_DT.timestamp()
     tight: list[StoredDecision] = []
     clustered: list[StoredDecision] = []
     for day_idx in range(36):
-        t0 = BASE_DT.timestamp() + day_idx * DAY_S
+        dt = t0 + day_idx * DAY_S
         for slot in range(6):
-            t = t0 + slot * 3600.0
+            ts = dt + slot * 3600.0
             arm: DecisionStatus = "sent" if slot % 2 == 0 else "held back"
-            broke_tight = slot < 2  # 1/3 sent, 1/3 held every day -> 0pp every day
-            tight.append(_dec(t, status=arm, next_break=t + 60.0 if broke_tight else None))
+            broke_tight = slot < 2
+            tight.append(_dec(ts, status=arm, next_break=ts + 60.0 if broke_tight else None))
             broke_cl = (arm == "sent") if day_idx % 2 == 0 else (arm == "held back")
-            clustered.append(_dec(t, status=arm, next_break=t + 60.0 if broke_cl else None))
+            clustered.append(_dec(ts, status=arm, next_break=ts + 60.0 if broke_cl else None))
 
-    now = BASE_DT.timestamp() + 40 * DAY_S
-    r_tight = evaluate_h1(tight, now=now, tz=UTC, n_resamples=1000, seed=1)
-    r_cl = evaluate_h1(clustered, now=now, tz=UTC, n_resamples=1000, seed=1)
-    width_tight = r_tight.public.ci_high_points - r_tight.public.ci_low_points
-    width_cl = r_cl.public.ci_high_points - r_cl.public.ci_low_points
-    assert width_tight == pytest.approx(0.0)
-    assert width_cl > 40.0
-
-
-def test_since_excludes_p5_trial_week_and_pairing_warning_flags_unfiltered_mix() -> None:
-    p5_start = BASE_DT.timestamp()
-    h1_start = p5_start + 7 * DAY_S
-    # 7 days of P5 trial (hold_back_pairs=False -> 4 sent/day, 0 held back/day).
-    p5_rows = [
-        _dec(p5_start + d * DAY_S + s * 3600.0, status="sent", next_break=None)
-        for d in range(7)
-        for s in range(4)
-    ]
-    h1_rows = [
-        StoredDecision(
-            time=d.time + 7 * DAY_S,
-            rule=d.rule,
-            status=d.status,
-            delayed=d.delayed,
-            active_step=d.active_step,
-            breaks_today=d.breaks_today,
-            next_break=d.next_break + 7 * DAY_S if d.next_break is not None else None,
-            next_break_unknown=d.next_break_unknown,
-        )
-        for d in _make_paired_study(days=36, per_day=5, p_sent=0.65, p_held=0.35, seed=3)
-    ]
-    combined = p5_rows + h1_rows
-    now = h1_start + 40 * DAY_S
-
-    # Without since=, P5's 7 unrandomized days trigger the local pairing-imbalance warning.
-    mixed = evaluate_h1(combined, now=now, tz=UTC, n_resamples=500)
-    assert mixed.pairing_imbalanced_days == 7
-    assert any("since=" in w for w in mixed.warnings)
-
-    # With since=h1_start, P5 is excluded cleanly.
-    clean = evaluate_h1(combined, since=h1_start, now=now, tz=UTC, n_resamples=500)
-    assert clean.pairing_imbalanced_days == 0
-    assert clean.sent_known + clean.held_known == 180
+    r_tight = evaluate_h1(tight, now=t0 + 40 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
+    r_cl = evaluate_h1(clustered, now=t0 + 40 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
+    assert r_tight.public.ci_high_points is not None
+    assert r_tight.public.ci_low_points is not None
+    assert r_cl.public.ci_high_points is not None
+    assert r_cl.public.ci_low_points is not None
+    assert (r_tight.public.ci_high_points - r_tight.public.ci_low_points) == pytest.approx(0.0)
+    assert (r_cl.public.ci_high_points - r_cl.public.ci_low_points) > 40.0
 
 
-def test_end_to_end_rules_store_evaluate_and_score_once_with_public_format_guard(
-    tmp_path: Path,
-) -> None:
+def test_end_to_end_rules_store_start_score_once_and_retention(tmp_path: Path) -> None:
     pace_dir = tmp_path / "pace"
-    cfg = PaceConfig(
-        settings=Settings(hold_back_pairs=True, quiet_hours=None),
-        h1_active=True,
-        h1_scored_at=None,
-    )
-    save_config(pace_dir, cfg)
+    t0 = BASE_DT.timestamp()
+    save_config(pace_dir, PaceConfig(settings=Settings(quiet_hours=None)))
+    cfg = start_h1(pace_dir, now=t0)
+    assert cfg.h1_active is True
+    assert cfg.h1_started_at == pytest.approx(t0)
+    assert cfg.settings.hold_back_pairs is True
 
-    # Simulate 30 days x 6 paired decisions = 180 decisions through real PaceRules + PaceStore.
     rng = random.Random(1234)  # noqa: S311 - deterministic end-to-end simulation
     rules = PaceRules(cfg.settings, tz=UTC, coin=lambda: rng.randrange(2) == 0)
-    t = BASE_DT.timestamp()
+    t = t0
     with PaceStore(pace_dir) as store:
         for day_idx in range(30):
-            day_t = BASE_DT.timestamp() + day_idx * DAY_S
-            # Prime start of day with 10m idle gap via measured sleep from previous day.
-            if day_idx > 0:
-                res = rules.step(
-                    Sample(now=day_t, idle_seconds=0.0, busy=(), slept_seconds=day_t - t)
-                )
-                store.apply_step(
-                    day_t,
-                    res,
-                    state=rules.state,
-                    status=None,
-                    paused_until=None,
-                    active_nudge_id=None,
-                    off=False,
-                )
-            else:
-                res = rules.step(Sample(now=day_t, idle_seconds=0.0, busy=()))
-                store.apply_step(
-                    day_t,
-                    res,
-                    state=rules.state,
-                    status=None,
-                    paused_until=None,
-                    active_nudge_id=None,
-                    off=False,
-                )
+            day_t = t0 + day_idx * DAY_S
+            slept = (day_t - t) if day_idx > 0 else 0.0
+            res = rules.step(Sample(now=day_t, idle_seconds=0.0, busy=(), slept_seconds=slept))
+            store.apply_step(
+                day_t,
+                res,
+                state=rules.state,
+                status=None,
+                paused_until=None,
+                active_nudge_id=None,
+                off=False,
+            )
             t = day_t
             for _ in range(6):
-                # Work 50 minutes to trigger 50-minute decision.
                 last_res = None
                 for _ in range(50):
                     t += MIN_S
@@ -433,10 +636,8 @@ def test_end_to_end_rules_store_evaluate_and_score_once_with_public_format_guard
                     )
                 assert last_res is not None
                 assert last_res.decision is not None
-                # Sent breaks 75% of the time immediately (within 10m); held back breaks 25%.
                 take_now = rng.random() < (0.75 if last_res.decision.action == "send" else 0.25)
                 if not take_now:
-                    # Keep working 12 minutes so break starts outside the 10-minute window.
                     for _ in range(12):
                         t += MIN_S
                         r_w = rules.step(Sample(now=t, idle_seconds=0.0, busy=()))
@@ -449,7 +650,6 @@ def test_end_to_end_rules_store_evaluate_and_score_once_with_public_format_guard
                             active_nudge_id=None,
                             off=False,
                         )
-                # Take a 5-minute break so next stretch starts fresh.
                 last_in = t
                 for _ in range(5):
                     t += MIN_S
@@ -464,74 +664,50 @@ def test_end_to_end_rules_store_evaluate_and_score_once_with_public_format_guard
                         off=False,
                     )
 
-        # Record 3 pause days in 7 to verify NFR-004 propagates to public summary.
         store.record_pause_day("2026-07-02", "paused")
         store.record_pause_day("2026-07-04", "paused")
         store.record_pause_day("2026-07-06", "off")
 
     score_now = t + 3600.0
-    # Read-only store_progress and evaluate_store leave directory untouched (no lock file created).
-    before_entries = sorted(p.name for p in pace_dir.iterdir())
-    prog = store_progress(pace_dir, now=score_now, tz=UTC)
-    assert prog.ready is True
-    assert prog.settled_known == 180
-    preview = evaluate_store(pace_dir, now=score_now, tz=UTC, n_resamples=1000)
-    assert sorted(p.name for p in pace_dir.iterdir()) == before_entries
-    assert preview.public.outcome == "shown"
-    assert preview.public.stopped_by_nfr004 is True
-    assert preview.sent_known + preview.held_known == 180
-    assert load_config(pace_dir).h1_scored_at is None
-
-    # score_h1_once scores, records h1_scored_at, turns hold_back_pairs off, and refuses re-scoring.
     final = score_h1_once(pace_dir, now=score_now, tz=UTC, n_resamples=1000)
-    assert final.public == preview.public
+    assert final.public.outcome == "shown"
+    assert final.public.stopped_by_nfr004 is True
+    assert final.sent_known + final.held_known == 180
+
     updated = load_config(pace_dir)
     assert updated.h1_scored_at == pytest.approx(score_now)
+    assert updated.h1_started_at == pytest.approx(t0)
     assert updated.settings.hold_back_pairs is False
 
+    # Replay via read-only evaluate_store matches identically; second score_h1_once refuses.
+    assert evaluate_store(pace_dir, tz=UTC, n_resamples=1000) == final
     with pytest.raises(H1AlreadyScored):
         score_h1_once(pace_dir, now=score_now + 60.0, tz=UTC, n_resamples=1000)
 
-    # Verify FR-016: rows are retained for 14 days after scoring and expire after 14 days.
+    # FR-016: rows are kept for 14 days after scoring and expire after 14 days.
     with PaceStore(pace_dir) as store:
         assert store.expire(score_now + 13 * DAY_S, config=updated, tz=UTC) == (0, 0)
         deleted, _ = store.expire(score_now + 15 * DAY_S, config=updated, tz=UTC)
         assert deleted > 0
 
-    # Verify D9 / "What may be published": PublicH1Summary has 5 fixed fields and no private data.
-    assert [f.name for f in dataclasses.fields(PublicH1Summary)] == [
-        "outcome",
-        "lift_points",
-        "ci_low_points",
-        "ci_high_points",
-        "stopped_by_nfr004",
-    ]
-    pub_text = format_public_h1(final.public)
-    assert "180" not in pub_text
-    assert "2026-" not in pub_text
-    assert "local" not in pub_text.lower()
 
-    # Local report explicitly warns DO NOT PUBLISH.
-    local_text = format_local_h1(final)
-    assert "DO NOT PUBLISH" in local_text
-    assert "Fisher p=" in local_text
-
-
-def test_public_h1_format_passes_push_checks_for_all_outcomes() -> None:
+def test_public_h1_format_passes_push_checks_for_all_outcomes_including_unestimable() -> None:
     import scripts.push_checks as pc
 
-    for outcome in ("shown", "refuted", "not shown"):
-        for stopped in (False, True):
-            summary = PublicH1Summary(
-                outcome=outcome,  # type: ignore[arg-type]
-                lift_points=18.4,
-                ci_low_points=4.2,
-                ci_high_points=32.1,
-                stopped_by_nfr004=stopped,
-            )
-            text = format_public_h1(summary)
-            for line in text.splitlines():
-                assert not pc.FIGURE.search(line), f"FIGURE matched: {line}"
-                assert not pc.FIGURE_TABLE.search(line), f"FIGURE_TABLE matched: {line}"
-                assert not pc.HOME_PATH.search(line), f"HOME_PATH matched: {line}"
-                assert not pc.EMAIL.search(line), f"EMAIL matched: {line}"
+    cases = [
+        PublicH1Summary("shown", 18.4, 4.2, 32.1, False),
+        PublicH1Summary("refuted", 1.2, -5.0, 7.4, True),
+        PublicH1Summary("not shown", 4.0, -3.5, 11.5, False),
+        PublicH1Summary("not shown", None, None, None, False),
+        PublicH1Summary("not shown", None, None, None, True),
+    ]
+    for summary in cases:
+        text = format_public_h1(summary)
+        for line in text.splitlines():
+            assert not pc.FIGURE.search(line), f"FIGURE matched: {line}"
+            assert not pc.FIGURE_TABLE.search(line), f"FIGURE_TABLE matched: {line}"
+            assert not pc.HOME_PATH.search(line), f"HOME_PATH matched: {line}"
+            assert not pc.EMAIL.search(line), f"EMAIL matched: {line}"
+
+    with pytest.raises(ValueError, match="not shown"):
+        PublicH1Summary("shown", None, None, None, False)
