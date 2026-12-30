@@ -1,7 +1,11 @@
-"""Owner-only settings for pace (FR-002, FR-011, FR-016).
+"""Owner-only settings and directory-ownership checks for pace (FR-002, FR-011, FR-016).
 
 Excluded calendar names live only in ``settings.toml`` (mode 0600 inside a 0700 directory)
 and are never written to the store, logs, status output, or error messages.
+
+A pace state directory carries a marker file (``.ypka-pace``). Read commands never create
+files or change permissions; write commands refuse any non-empty directory that is not owned
+by pace.
 """
 
 from __future__ import annotations
@@ -17,6 +21,9 @@ from typing import Any
 from ypka.pace.types import Settings
 
 SETTINGS_FILE = "settings.toml"
+MARKER_FILE = ".ypka-pace"
+LOCK_FILE = "lock"
+MARKER_BYTES = b"ypka-pace\n"
 DEFAULT_RETENTION_DAYS = 14
 
 
@@ -44,23 +51,107 @@ def default_dir() -> Path:
     override = os.environ.get("YPKA_PACE_DIR")
     if override:
         return Path(override).expanduser()
+    return _builtin_default_dir()
+
+
+def _builtin_default_dir() -> Path:
     return Path.home() / "Library" / "Application Support" / "ypka" / "pace"
 
 
-def ensure_private_dir(directory: Path) -> None:
-    """Create ``directory`` as owner-only (0700) and refuse symlinks (FR-016)."""
+def has_marker(directory: Path) -> bool:
+    """True if ``directory`` carries pace's marker file (not a symlink)."""
+    marker = directory / MARKER_FILE
+    if marker.is_symlink() or not marker.is_file():
+        return False
+    try:
+        return marker.read_bytes() == MARKER_BYTES
+    except OSError:
+        return False
+
+
+def _has_pace_lock(directory: Path) -> bool:
+    lock = directory / LOCK_FILE
+    if lock.is_symlink() or not lock.is_file():
+        return False
+    try:
+        return lock.read_bytes() == MARKER_BYTES
+    except OSError:
+        return False
+
+
+def _is_default_location(directory: Path) -> bool:
+    try:
+        return directory.resolve() == _builtin_default_dir().resolve()
+    except OSError:
+        return False
+
+
+def _existing_dir_is_pace_owned(directory: Path) -> bool:
+    """Whether an existing directory may be used by pace without harming unrelated files.
+
+    Accepted:
+    - Has pace's ``.ypka-pace`` marker.
+    - Empty directory.
+    - Post-``forget`` directory containing only pace's own ``lock`` (and optional
+      ``settings.toml``).
+    - The built-in default location containing only a hand-written ``settings.toml``.
+    """
+    if has_marker(directory):
+        return True
+    entries = {p.name for p in directory.iterdir()}
+    if not entries:
+        return True
+    if entries <= {LOCK_FILE, SETTINGS_FILE} and _has_pace_lock(directory):
+        return True
+    return entries == {SETTINGS_FILE} and _is_default_location(directory)
+
+
+def assert_readable_dir(directory: Path) -> None:
+    """Verify ``directory`` is safe for read-only commands without touching modes or files."""
     if directory.is_symlink():
         raise ValueError("pace directory must not be a symlink")
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not directory.exists():
+        return
+    if not directory.is_dir():
+        raise ValueError("pace path is not a directory")
+    if not _existing_dir_is_pace_owned(directory):
+        raise ValueError("directory is not a pace folder (missing .ypka-pace marker)")
+
+
+def ensure_pace_dir(directory: Path) -> None:
+    """Ensure ``directory`` is an owner-only (0700) pace folder with its marker file (FR-016)."""
+    if directory.is_symlink():
+        raise ValueError("pace directory must not be a symlink")
+    if directory.exists():
+        if not directory.is_dir():
+            raise ValueError("pace path is not a directory")
+        if not _existing_dir_is_pace_owned(directory):
+            raise ValueError("refusing to modify directory without .ypka-pace marker")
+    else:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink():
         raise ValueError("pace directory must not be a symlink")
     if stat.S_IMODE(directory.stat().st_mode) != 0o700:
         directory.chmod(0o700)
+    write_marker(directory)
+
+
+def write_marker(directory: Path) -> None:
+    """Write pace's ``.ypka-pace`` marker file (0600, O_NOFOLLOW)."""
+    marker = directory / MARKER_FILE
+    if marker.is_symlink():
+        raise ValueError("pace marker must not be a symlink")
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, MARKER_BYTES)
+    finally:
+        os.close(fd)
 
 
 def write_private_text(path: Path, text: str) -> None:
-    """Write ``text`` atomically into an owner-only (0600, O_NOFOLLOW) file."""
-    ensure_private_dir(path.parent)
+    """Write ``text`` atomically into an owner-only (0600, O_NOFOLLOW) file in a pace folder."""
+    ensure_pace_dir(path.parent)
     tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
     fd = os.open(tmp, flags, 0o600)
@@ -82,18 +173,17 @@ def write_private_text(path: Path, text: str) -> None:
 
 
 def load_config(directory: Path) -> PaceConfig:
-    """Load ``settings.toml`` if present; otherwise return defaults.
+    """Read ``settings.toml`` if present without modifying any file or mode.
 
-    Error messages name only the invalid setting key, never any calendar name or raw file text
-    (FR-002).
+    Refuses non-pace directories. Error messages name only the invalid setting key, never any
+    calendar name or raw file text (FR-002).
     """
+    assert_readable_dir(directory)
     path = directory / SETTINGS_FILE
     if path.is_symlink():
         raise ValueError("settings file must not be a symlink")
     if not path.exists():
         return PaceConfig()
-    if stat.S_IMODE(path.stat().st_mode) != 0o600:
-        path.chmod(0o600)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         raw = os.read(fd, 1_048_576)
@@ -107,7 +197,7 @@ def load_config(directory: Path) -> PaceConfig:
 
 
 def save_config(directory: Path, config: PaceConfig) -> Path:
-    """Persist ``config`` to ``settings.toml`` with 0600 permissions (FR-016)."""
+    """Persist ``config`` to ``settings.toml`` with 0600 permissions inside a pace folder."""
     path = directory / SETTINGS_FILE
     write_private_text(path, _format_toml(config))
     return path
@@ -165,7 +255,7 @@ def _parse_config(data: dict[str, Any]) -> PaceConfig:
         max_gap_minutes=_req_int(data, "max_gap_minutes", defaults.max_gap_minutes),
     )
 
-    excl_raw = data.get("excluded_calendars", ())
+    excl_raw = data.get("excluded_calendars", [])
     if not isinstance(excl_raw, list) or not all(isinstance(x, str) for x in excl_raw):
         raise ValueError("excluded_calendars must be a list of strings")
 
@@ -205,8 +295,25 @@ def _req_bool(data: dict[str, Any], key: str, default: bool) -> bool:
 
 
 def _toml_str(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-    return f'"{escaped}"'
+    """Encode ``value`` as a valid TOML basic string, escaping all control characters."""
+    escapes = {
+        "\\": "\\\\",
+        '"': '\\"',
+        "\b": "\\b",
+        "\t": "\\t",
+        "\n": "\\n",
+        "\f": "\\f",
+        "\r": "\\r",
+    }
+    parts: list[str] = []
+    for ch in value:
+        if ch in escapes:
+            parts.append(escapes[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            parts.append(f"\\u{ord(ch):04x}")
+        else:
+            parts.append(ch)
+    return '"' + "".join(parts) + '"'
 
 
 def _format_toml(config: PaceConfig) -> str:

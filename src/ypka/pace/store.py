@@ -1,6 +1,6 @@
 """Owner-only SQLite store, status, why, retention, and forget for pace (FR-012, FR-015..FR-017).
 
-Keeps only the three SPEC FR-015 tables:
+Keeps only the three SPEC 0.3 FR-015 tables:
 - ``decisions``: time, rule, status, delayed, active_step, breaks_today, next_break,
   next_break_unknown.
 - ``paused_days``: dates paused or turned off (NFR-004).
@@ -8,7 +8,11 @@ Keeps only the three SPEC FR-015 tables:
   five ``last_decision_*`` fields (hydrated on load from the latest row of ``decisions`` so stale
   decision timestamps never outlive FR-016 retention).
 
-Zero network, macOS, window, or sibling-ypka dependencies live here.
+SQLite uses ``PRAGMA secure_delete = ON`` and ``VACUUM`` on expiry. On copy-on-write filesystems
+such as APFS, deleting a file does not guarantee physical block overwrite, and backups may keep
+older copies.
+
+Zero network, window, or sibling-ypka dependencies live here.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import math
 import os
 import sqlite3
 import stat
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,7 +30,16 @@ from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Literal
 
-from ypka.pace.config import PaceConfig, ensure_private_dir, load_config
+from ypka.pace.config import (
+    LOCK_FILE,
+    MARKER_BYTES,
+    MARKER_FILE,
+    PaceConfig,
+    assert_readable_dir,
+    ensure_pace_dir,
+    has_marker,
+    load_config,
+)
 from ypka.pace.rules import explain
 from ypka.pace.types import (
     Decision,
@@ -38,13 +52,45 @@ from ypka.pace.types import (
 
 DB_NAME = "pace.db"
 LOGS_DIR = "logs"
-LOCK_NAME = "lock"
 SECONDS_PER_DAY = 86_400.0
 H1_POST_SCORE_RETENTION_DAYS = 14
 ANNOYANCE_WINDOW_DAYS = 7
 ANNOYANCE_THRESHOLD_DAYS = 3
+DEFAULT_LOCK_TIMEOUT = 2.0
 
 PauseKind = Literal["paused", "off"]
+LogEvent = Literal[
+    "started",
+    "stopped",
+    "paused",
+    "resumed",
+    "turned_off",
+    "expired",
+    "nudge_sent",
+    "nudge_held_back",
+    "nudge_failed",
+    "nudge_recalled",
+    "calendar_unavailable",
+    "unknown_gap",
+    "annoyance_stop",
+]
+LOG_EVENTS: frozenset[str] = frozenset(
+    {
+        "started",
+        "stopped",
+        "paused",
+        "resumed",
+        "turned_off",
+        "expired",
+        "nudge_sent",
+        "nudge_held_back",
+        "nudge_failed",
+        "nudge_recalled",
+        "calendar_unavailable",
+        "unknown_gap",
+        "annoyance_stop",
+    }
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
@@ -86,7 +132,8 @@ CREATE TABLE IF NOT EXISTS current_state (
     calendar_available INTEGER NOT NULL CHECK (calendar_available IN (0, 1)),
     last_hold_reason TEXT NOT NULL,
     paused_until REAL,
-    active_nudge_id TEXT
+    active_nudge_id TEXT,
+    off INTEGER NOT NULL DEFAULT 0 CHECK (off IN (0, 1))
 );
 
 CREATE INDEX IF NOT EXISTS idx_decisions_time ON decisions (time);
@@ -95,6 +142,10 @@ CREATE INDEX IF NOT EXISTS idx_decisions_time ON decisions (time);
 
 class Busy(RuntimeError):
     """Another pace command holds the store lock."""
+
+
+class StoreUnreadable(RuntimeError):
+    """The pace store exists but cannot be read (damaged or locked)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,25 +162,51 @@ class StoredDecision:
     next_break_unknown: bool
 
 
+@dataclass(frozen=True, slots=True)
+class StoredState:
+    """Loaded ``current_state`` row together with runtime controls."""
+
+    state: State
+    paused_until: float | None
+    active_nudge_id: str | None
+    off: bool
+
+
 @contextmanager
-def locked(directory: Path) -> Iterator[None]:
-    """Exclusive non-blocking owner-only lock for pace store mutations."""
-    ensure_private_dir(directory)
-    fd = os.open(directory / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+def locked(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> Iterator[None]:
+    """Exclusive owner-only lock for pace store mutations; waits up to ``timeout`` seconds."""
+    ensure_pace_dir(directory)
+    lock_path = directory / LOCK_FILE
+    if lock_path.is_symlink():
+        raise ValueError("pace lock file must not be a symlink")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(fd, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Busy("another pace run is in progress") from None
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Busy("another pace run is in progress") from None
+                time.sleep(0.02)
+        # Mark lock file as pace-owned so post-forget directories remain recognisable.
+        os.lseek(fd, 0, os.SEEK_SET)
+        if os.read(fd, len(MARKER_BYTES) + 1) != MARKER_BYTES:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.ftruncate(fd, 0)
+            os.write(fd, MARKER_BYTES)
         yield
     finally:
         os.close(fd)
 
 
 def _open_private_db(directory: Path) -> sqlite3.Connection:
-    ensure_private_dir(directory)
+    ensure_pace_dir(directory)
     path = directory / DB_NAME
+    if path.is_symlink():
+        raise ValueError("pace database must not be a symlink")
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     os.fchmod(fd, 0o600)
     os.close(fd)
@@ -139,22 +216,10 @@ def _open_private_db(directory: Path) -> sqlite3.Connection:
     return db
 
 
-def _secure_unlink(path: Path) -> bool:
-    """Overwrite a regular file with zeros and remove it (FR-016)."""
+def _unlink_regular(path: Path) -> bool:
+    """Delete a regular file (never following symlinks)."""
     if path.is_symlink() or not path.exists():
         return False
-    size = path.stat().st_size
-    if size > 0:
-        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
-        try:
-            remaining = size
-            chunk = b"\x00" * 65_536
-            while remaining > 0:
-                written = os.write(fd, chunk[: min(remaining, len(chunk))])
-                remaining -= written
-            os.fsync(fd)
-        finally:
-            os.close(fd)
     path.unlink()
     return True
 
@@ -169,6 +234,16 @@ def _validate_day(day: str) -> str:
 
 def _status_to_action(status: DecisionStatus) -> DecisionAction:
     return "hold_back" if status == "held back" else "send"
+
+
+def _ensure_private_subdir(directory: Path) -> None:
+    if directory.is_symlink():
+        raise ValueError("pace logs directory must not be a symlink")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if directory.is_symlink():
+        raise ValueError("pace logs directory must not be a symlink")
+    if stat.S_IMODE(directory.stat().st_mode) != 0o700:
+        directory.chmod(0o700)
 
 
 class PaceStore:
@@ -242,17 +317,17 @@ class PaceStore:
             for r in rows
         ]
 
-    def load_state(self) -> tuple[State, float | None, str | None]:
+    def load_state(self) -> StoredState:
         """Load the overwritten ``current_state`` row and hydrate ``last_decision_*``."""
         row = self._db.execute(
             "SELECT day, last_tick, last_input_at, active_seconds, away_seconds, away_start,"
             " in_break, break_started_at, first_fired, firm_fired, first_delayed, firm_delayed,"
             " nudge_on_screen, first_decisions_today, firm_nudges_today, breaks_today, pair_next,"
-            " calendar_available, last_hold_reason, paused_until, active_nudge_id"
+            " calendar_available, last_hold_reason, paused_until, active_nudge_id, off"
             " FROM current_state WHERE id = 1"
         ).fetchone()
         if row is None:
-            return State(), None, None
+            return StoredState(state=State(), paused_until=None, active_nudge_id=None, off=False)
         data: dict[str, object] = {
             "day": row[0],
             "last_tick": row[1],
@@ -283,27 +358,38 @@ class PaceStore:
             data["last_decision_active_step"] = latest.active_step
         paused_until = float(row[19]) if row[19] is not None else None
         active_nudge_id = str(row[20]) if row[20] is not None else None
-        return State.from_dict(data), paused_until, active_nudge_id
+        return StoredState(
+            state=State.from_dict(data),
+            paused_until=paused_until,
+            active_nudge_id=active_nudge_id,
+            off=bool(row[21]),
+        )
 
     def save_state(
         self,
         state: State,
         *,
-        paused_until: float | None = None,
-        active_nudge_id: str | None = None,
+        paused_until: float | None,
+        active_nudge_id: str | None,
+        off: bool,
     ) -> None:
-        """Overwrite the single ``current_state`` row (FR-015)."""
+        """Overwrite the single ``current_state`` row (FR-015).
+
+        ``paused_until``, ``active_nudge_id``, and ``off`` are required so callers cannot
+        silently clear an active pause or off state.
+        """
         with self._db:
             self._save_state_in_tx(
-                state, paused_until=paused_until, active_nudge_id=active_nudge_id
+                state, paused_until=paused_until, active_nudge_id=active_nudge_id, off=off
             )
 
     def _save_state_in_tx(
         self,
         state: State,
         *,
-        paused_until: float | None = None,
-        active_nudge_id: str | None = None,
+        paused_until: float | None,
+        active_nudge_id: str | None,
+        off: bool,
     ) -> None:
         if paused_until is not None and not math.isfinite(paused_until):
             raise ValueError("paused_until must be finite")
@@ -312,8 +398,8 @@ class PaceStore:
             " id, day, last_tick, last_input_at, active_seconds, away_seconds, away_start,"
             " in_break, break_started_at, first_fired, firm_fired, first_delayed, firm_delayed,"
             " nudge_on_screen, first_decisions_today, firm_nudges_today, breaks_today, pair_next,"
-            " calendar_available, last_hold_reason, paused_until, active_nudge_id"
-            ") VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " calendar_available, last_hold_reason, paused_until, active_nudge_id, off"
+            ") VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 state.day,
                 state.last_tick,
@@ -336,6 +422,7 @@ class PaceStore:
                 state.last_hold_reason,
                 paused_until,
                 active_nudge_id,
+                int(off),
             ),
         )
 
@@ -400,9 +487,10 @@ class PaceStore:
         result: StepResult,
         *,
         state: State,
-        status: DecisionStatus | None = None,
-        paused_until: float | None = None,
-        active_nudge_id: str | None = None,
+        status: DecisionStatus | None,
+        paused_until: float | None,
+        active_nudge_id: str | None,
+        off: bool,
         settle_seconds: float = 15 * 60.0,
     ) -> None:
         """Atomically persist one rules step: unknown gap, break backfill, decision, and state."""
@@ -420,7 +508,7 @@ class PaceStore:
             if result.decision is not None and status is not None:
                 self._record_decision_in_tx(result.decision, status)
             self._save_state_in_tx(
-                state, paused_until=paused_until, active_nudge_id=active_nudge_id
+                state, paused_until=paused_until, active_nudge_id=active_nudge_id, off=off
             )
 
     def record_pause_day(self, day: str, kind: PauseKind = "paused") -> None:
@@ -458,17 +546,23 @@ class PaceStore:
         """True if the owner paused or turned pace off on ``threshold`` days of any 7 (NFR-004)."""
         return len(self.paused_days_in_window(today, window_days=window_days)) >= threshold
 
-    def log_event(self, message: str, *, now: float, tz: tzinfo | None = None) -> Path:
-        """Append one sanitized line to the owner-only daily log (never minute ticks, FR-016)."""
-        clean = " ".join(message.splitlines()).strip()
+    def log_event(self, event: LogEvent, *, now: float, tz: tzinfo | None = None) -> Path:
+        """Append one fixed-vocabulary event to the owner-only daily log (FR-002, FR-016).
+
+        Free-form strings are refused so calendar names or exception texts can never be logged.
+        """
+        if event not in LOG_EVENTS:
+            raise ValueError("unknown pace log event")
         day = datetime.fromtimestamp(now, tz).strftime("%Y-%m-%d")
         logs_dir = self._dir / LOGS_DIR
-        ensure_private_dir(logs_dir)
+        _ensure_private_subdir(logs_dir)
         path = logs_dir / f"{day}.log"
+        if path.is_symlink():
+            raise ValueError("pace log file must not be a symlink")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         try:
             os.fchmod(fd, 0o600)
-            os.write(fd, (clean + "\n").encode("utf-8"))
+            os.write(fd, (event + "\n").encode("utf-8"))
         finally:
             os.close(fd)
         return path
@@ -480,10 +574,12 @@ class PaceStore:
         config: PaceConfig | None = None,
         tz: tzinfo | None = None,
     ) -> tuple[int, int]:
-        """Overwrite and delete rows and log files past retention (FR-016).
+        """Delete rows, expired ``current_state``, and log files past retention (FR-016).
 
         Returns ``(deleted_rows, deleted_log_files)``.
         """
+        if not has_marker(self._dir):
+            raise ValueError("refusing to expire directory without .ypka-pace marker")
         cfg = config or PaceConfig()
         cutoff = _retention_cutoff(now, cfg)
         if cutoff is None:
@@ -494,10 +590,31 @@ class PaceStore:
             deleted += self._db.execute(
                 "DELETE FROM paused_days WHERE day < ?", (cutoff_day,)
             ).rowcount
+            state_row = self._db.execute(
+                "SELECT last_tick, last_input_at, paused_until, off FROM current_state WHERE id = 1"
+            ).fetchone()
+            if state_row is not None:
+                last_tick, last_input_at, paused_until, off_flag = state_row
+                latest_ts = max(
+                    (ts for ts in (last_tick, last_input_at) if ts is not None),
+                    default=None,
+                )
+                if latest_ts is not None and latest_ts < cutoff:
+                    keep_pause = paused_until if (paused_until and paused_until > now) else None
+                    keep_off = bool(off_flag)
+                    if keep_off or keep_pause is not None:
+                        self._save_state_in_tx(
+                            State(),
+                            paused_until=keep_pause,
+                            active_nudge_id=None,
+                            off=keep_off,
+                        )
+                    else:
+                        self._db.execute("DELETE FROM current_state WHERE id = 1")
+                    deleted += 1
         if deleted:
-            # With PRAGMA secure_delete = ON, VACUUM also rewrites freed pages out of the file.
             self._db.execute("VACUUM")
-        logs_deleted = _expire_logs(self._dir, cutoff, cutoff_day)
+        logs_deleted = _expire_logs(self._dir, cutoff_day)
         return deleted, logs_deleted
 
 
@@ -511,72 +628,81 @@ def _retention_cutoff(now: float, config: PaceConfig) -> float | None:
 
 
 def _is_pace_log(entry: Path) -> bool:
-    """Whether the name is one pace gives its own logs, ``YYYY-MM-DD.log``.
-
-    A mistyped ``--dir`` may name a folder with someone else's ``logs``: those stay.
-    """
+    """Whether the name matches pace's daily log naming, ``YYYY-MM-DD.log``."""
     try:
         return entry.name == f"{date.fromisoformat(entry.stem).isoformat()}.log"
     except ValueError:
         return False
 
 
-def _expire_logs(directory: Path, cutoff: float, cutoff_day: str) -> int:
+def _expire_logs(directory: Path, cutoff_day: str) -> int:
+    if not has_marker(directory):
+        raise ValueError("refusing to expire logs without .ypka-pace marker")
     removed = 0
     logs_dir = directory / LOGS_DIR
     if logs_dir.is_dir() and not logs_dir.is_symlink():
         for entry in sorted(logs_dir.iterdir()):
             if not _is_pace_log(entry) or entry.is_symlink():
                 continue
-            if entry.stem < cutoff_day and _secure_unlink(entry):
+            if entry.stem < cutoff_day and _unlink_regular(entry):
                 removed += 1
-    legacy_log = directory / "pace.log"
-    if (
-        legacy_log.is_file()
-        and not legacy_log.is_symlink()
-        and legacy_log.stat().st_mtime < cutoff
-        and _secure_unlink(legacy_log)
-    ):
-        removed += 1
     return removed
 
 
-def forget(directory: Path) -> bool:
-    """Immediately overwrite and delete store and logs, preserving ``settings.toml`` (FR-016)."""
-    if not directory.exists() or directory.is_symlink():
+def forget(directory: Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> bool:
+    """Immediately delete pace's store and logs while keeping ``settings.toml`` and ``lock``.
+
+    Refuses any non-pace directory (missing ``.ypka-pace`` marker). Takes the lock so an active
+    store cannot be unlinked out from under another command, and deletes the marker last so an
+    interrupted ``forget`` can be re-run safely (FR-016).
+    """
+    if directory.is_symlink():
+        raise ValueError("pace directory must not be a symlink")
+    if not directory.exists():
         return False
-    removed = False
-    for name in (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", f"{DB_NAME}-journal", "pace.log"):
-        if _secure_unlink(directory / name):
-            removed = True
-    logs_dir = directory / LOGS_DIR
-    if logs_dir.is_dir() and not logs_dir.is_symlink():
-        for entry in sorted(logs_dir.iterdir()):
-            if _is_pace_log(entry) and _secure_unlink(entry):
+    if not directory.is_dir():
+        raise ValueError("pace path is not a directory")
+    if not has_marker(directory):
+        assert_readable_dir(directory)
+        return False
+
+    with locked(directory, timeout=timeout):
+        removed = False
+        for name in (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", f"{DB_NAME}-journal"):
+            if _unlink_regular(directory / name):
                 removed = True
-        if not any(logs_dir.iterdir()):
-            logs_dir.rmdir()
-    lock_file = directory / LOCK_NAME
-    if lock_file.is_file() and not lock_file.is_symlink():
-        lock_file.unlink()
-    return removed
+        logs_dir = directory / LOGS_DIR
+        if logs_dir.is_dir() and not logs_dir.is_symlink():
+            for entry in sorted(logs_dir.iterdir()):
+                if _is_pace_log(entry) and _unlink_regular(entry):
+                    removed = True
+            if not any(logs_dir.iterdir()):
+                logs_dir.rmdir()
+        # Delete the marker last while still holding the lock.
+        if _unlink_regular(directory / MARKER_FILE):
+            removed = True
+        return removed
 
 
 def _open_readonly_db(directory: Path) -> sqlite3.Connection | None:
     path = directory / DB_NAME
-    if not path.is_file() or path.is_symlink():
+    if path.is_symlink():
+        raise StoreUnreadable("pace store cannot be read (symlink)")
+    if not path.exists():
         return None
-    if stat.S_IMODE(path.stat().st_mode) != 0o600:
-        path.chmod(0o600)
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    if not path.is_file():
+        raise StoreUnreadable("pace store cannot be read")
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    try:
+        return sqlite3.connect(uri, uri=True, timeout=0.5)
+    except sqlite3.Error:
+        raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
 
 
 def _read_snapshot(
     directory: Path,
-) -> (
-    tuple[State, float | None, str | None, StoredDecision | None, list[tuple[str, PauseKind]]]
-    | None
-):
+) -> tuple[StoredState, StoredDecision | None, list[tuple[str, PauseKind]]] | None:
+    assert_readable_dir(directory)
     db = _open_readonly_db(directory)
     if db is None:
         return None
@@ -585,7 +711,7 @@ def _read_snapshot(
             "SELECT day, last_tick, last_input_at, active_seconds, away_seconds, away_start,"
             " in_break, break_started_at, first_fired, firm_fired, first_delayed, firm_delayed,"
             " nudge_on_screen, first_decisions_today, firm_nudges_today, breaks_today, pair_next,"
-            " calendar_available, last_hold_reason, paused_until, active_nudge_id"
+            " calendar_available, last_hold_reason, paused_until, active_nudge_id, off"
             " FROM current_state WHERE id = 1"
         ).fetchone()
         latest_row = db.execute(
@@ -594,8 +720,8 @@ def _read_snapshot(
             " FROM decisions ORDER BY time DESC, rowid DESC LIMIT 1"
         ).fetchone()
         pause_rows = db.execute("SELECT day, kind FROM paused_days ORDER BY day ASC").fetchall()
-    except sqlite3.OperationalError:
-        return None
+    except sqlite3.Error:
+        raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
     finally:
         db.close()
 
@@ -612,7 +738,11 @@ def _read_snapshot(
             next_break_unknown=bool(latest_row[7]),
         )
     if row is None:
-        return State(), None, None, latest, [(str(r[0]), r[1]) for r in pause_rows]
+        return (
+            StoredState(state=State(), paused_until=None, active_nudge_id=None, off=False),
+            latest,
+            [(str(r[0]), r[1]) for r in pause_rows],
+        )
 
     data: dict[str, object] = {
         "day": row[0],
@@ -644,9 +774,12 @@ def _read_snapshot(
     paused_until = float(row[19]) if row[19] is not None else None
     active_nudge_id = str(row[20]) if row[20] is not None else None
     return (
-        State.from_dict(data),
-        paused_until,
-        active_nudge_id,
+        StoredState(
+            state=State.from_dict(data),
+            paused_until=paused_until,
+            active_nudge_id=active_nudge_id,
+            off=bool(row[21]),
+        ),
         latest,
         [(str(r[0]), r[1]) for r in pause_rows],
     )
@@ -664,7 +797,7 @@ def status(
     now: float | None = None,
     tz: tzinfo | None = None,
 ) -> str:
-    """Human-readable local status on this Mac (FR-003, NFR-004). Never prints calendar names."""
+    """Read-only local status on this Mac (FR-003, FR-016, NFR-004). Changes nothing on disk."""
     config = load_config(directory)
     snap = _read_snapshot(directory)
     if snap is None:
@@ -674,7 +807,8 @@ def status(
             "calendar: unavailable (working from input alone)\n"
             f"retention: {retention}"
         )
-    state, paused_until, _, _, pauses = snap
+    stored, _, pauses = snap
+    state = stored.state
     ref_now = now if now is not None else (state.last_tick or 0.0)
     today = (
         datetime.fromtimestamp(ref_now, tz).strftime("%Y-%m-%d")
@@ -682,10 +816,12 @@ def status(
         else (state.day or "1970-01-01")
     )
     recent_pauses = _recent_pauses(pauses, today) if today != "1970-01-01" else []
-    is_paused = paused_until is not None and ref_now < paused_until
+    is_paused = stored.paused_until is not None and ref_now < stored.paused_until
     annoyed = len(recent_pauses) >= ANNOYANCE_THRESHOLD_DAYS
 
-    if annoyed:
+    if stored.off:
+        mode = "off"
+    elif annoyed:
         mode = "stopped (paused or off on 3+ days in the last 7; NFR-004)"
     elif is_paused:
         mode = "paused"
@@ -728,12 +864,15 @@ def why(
     now: float | None = None,
     tz: tzinfo | None = None,
 ) -> str:
-    """One-sentence explanation of the last nudge or what holds the next one (FR-012)."""
+    """Read-only one-sentence explanation of the last nudge or current hold (FR-012)."""
     config = load_config(directory)
     snap = _read_snapshot(directory)
     if snap is None:
         return "Pace has not run yet, so no nudge has been decided."
-    state, paused_until, _, latest, pauses = snap
+    stored, latest, pauses = snap
+    state = stored.state
+    if stored.off:
+        return "Pace is turned off until you run resume."
     ref_now = now if now is not None else (state.last_tick or 0.0)
     if ref_now > 0.0:
         today = datetime.fromtimestamp(ref_now, tz).strftime("%Y-%m-%d")
@@ -742,7 +881,7 @@ def why(
                 "Pace is stopped because it was paused or turned off on 3 or more days"
                 " of the last 7."
             )
-    if paused_until is not None and ref_now < paused_until:
+    if stored.paused_until is not None and ref_now < stored.paused_until:
         return "Nudges are held while pace is paused."
     if state.last_tick is None and latest is None:
         return "Pace has not run yet, so no nudge has been decided."

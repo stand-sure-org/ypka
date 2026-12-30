@@ -276,6 +276,7 @@ TABLES = {
         "last_hold_reason",
         "paused_until",
         "active_nudge_id",
+        "off",
     },
 }
 """SPEC 0.3 FR-015. A change here is a change to what pace keeps, so it needs the SPEC to change."""

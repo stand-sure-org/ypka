@@ -10,7 +10,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 
 from ypka.pace.config import default_dir
-from ypka.pace.store import Busy, PaceStore, forget, locked, status, why
+from ypka.pace.store import Busy, PaceStore, StoreUnreadable, forget, locked, status, why
 
 
 def main(
@@ -31,9 +31,9 @@ def main(
     sub.add_parser("why", help="one-sentence reason for the last nudge or current hold")
     p_pause = sub.add_parser("pause", help="pause nudges for N minutes (records today for NFR-004)")
     p_pause.add_argument("--minutes", type=int, default=60, help="pause duration in minutes")
-    sub.add_parser("resume", help="resume nudges if paused")
-    sub.add_parser("off", help="record turning pace off today (NFR-004)")
-    sub.add_parser("forget", help="overwrite and delete store and logs, keeping settings")
+    sub.add_parser("resume", help="resume nudges if paused or turned off")
+    sub.add_parser("off", help="turn pace off until resumed (records today for NFR-004)")
+    sub.add_parser("forget", help="delete store and logs, keeping settings")
 
     args = parser.parse_args(argv)
     directory = args.dir if args.dir is not None else default_dir()
@@ -51,7 +51,7 @@ def main(
             print("pace store and logs deleted (settings kept)" if removed else "nothing to forget")
             return 0
         with locked(directory), PaceStore(directory) as store:
-            state, paused_until, active_nudge_id = store.load_state()
+            stored = store.load_state()
             today = datetime.fromtimestamp(ref_now, tz).strftime("%Y-%m-%d")
             if args.command == "pause":
                 if args.minutes < 1:
@@ -59,19 +59,34 @@ def main(
                     return 2
                 paused_until = ref_now + args.minutes * 60.0
                 store.record_pause_day(today, "paused")
-                store.save_state(state, paused_until=paused_until, active_nudge_id=active_nudge_id)
+                store.save_state(
+                    stored.state,
+                    paused_until=paused_until,
+                    active_nudge_id=stored.active_nudge_id,
+                    off=stored.off,
+                )
                 print(f"pace paused for {args.minutes} minutes")
                 return 0
             if args.command == "resume":
-                store.save_state(state, paused_until=None, active_nudge_id=active_nudge_id)
+                store.save_state(
+                    stored.state,
+                    paused_until=None,
+                    active_nudge_id=stored.active_nudge_id,
+                    off=False,
+                )
                 print("pace resumed")
                 return 0
             if args.command == "off":
                 store.record_pause_day(today, "off")
-                store.save_state(state, paused_until=None, active_nudge_id=None)
+                store.save_state(
+                    stored.state,
+                    paused_until=None,
+                    active_nudge_id=None,
+                    off=True,
+                )
                 print("pace turned off")
                 return 0
-    except Busy as exc:
+    except (Busy, StoreUnreadable) as exc:
         print(f"pace: {exc}", file=sys.stderr)
         return 1
     except ValueError as exc:

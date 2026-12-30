@@ -37,7 +37,8 @@ CREATE TABLE current_state (
     calendar_available INTEGER NOT NULL,
     last_hold_reason TEXT NOT NULL,
     paused_until REAL,
-    active_nudge_id TEXT
+    active_nudge_id TEXT,
+    off INTEGER NOT NULL DEFAULT 0 CHECK (off IN (0, 1))
 );
 
 CREATE INDEX idx_decisions_time ON decisions (time);
