@@ -37,6 +37,8 @@ from ypka.pace import (
 )
 from ypka.pace import cli as pace_cli
 from ypka.pace import config as pace_config
+from ypka.pace.config import MIN_RETENTION_DAYS
+from ypka.pace.store import ANNOYANCE_WINDOW_DAYS
 
 ROOT = Path(__file__).parents[2]
 BASE_TS = datetime(2026, 6, 15, 9, 0, tzinfo=UTC).timestamp()
@@ -907,3 +909,11 @@ def test_config_round_trip_and_validation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown setting key") as exc_info:
         load_config(d)
     assert "CANARY_VALUE" not in str(exc_info.value)
+
+
+def test_retention_covers_the_days_that_the_annoyance_stop_looks_at() -> None:
+    """NFR-004 counts pauses over 7 days, so nothing may expire before that."""
+    assert MIN_RETENTION_DAYS >= ANNOYANCE_WINDOW_DAYS
+    PaceConfig(retention_days=MIN_RETENTION_DAYS)
+    with pytest.raises(ValueError, match="at least 7"):
+        PaceConfig(retention_days=MIN_RETENTION_DAYS - 1)

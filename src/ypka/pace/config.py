@@ -25,6 +25,8 @@ MARKER_FILE = ".ypka-pace"
 LOCK_FILE = "lock"
 MARKER_BYTES = b"ypka-pace\n"
 DEFAULT_RETENTION_DAYS = 14
+MIN_RETENTION_DAYS = 7
+"""NFR-004 counts pauses over 7 days, so nothing may expire before that."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,8 +40,8 @@ class PaceConfig:
     h1_scored_at: float | None = None
 
     def __post_init__(self) -> None:
-        if self.retention_days < 1:
-            raise ValueError("retention_days must be at least 1")
+        if self.retention_days < MIN_RETENTION_DAYS:
+            raise ValueError(f"retention_days must be at least {MIN_RETENTION_DAYS}")
         if self.h1_scored_at is not None and not math.isfinite(self.h1_scored_at):
             raise ValueError("h1_scored_at must be finite")
         if any(not isinstance(c, str) or not c.strip() for c in self.excluded_calendars):
