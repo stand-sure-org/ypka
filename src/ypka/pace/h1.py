@@ -82,7 +82,11 @@ class H1NotScored(ValueError):
 
 
 class H1AlreadyScored(ValueError):
-    """Raised when attempting to score H1 a second time after ``h1_scored_at`` is set."""
+    """Raised when attempting to score H1 a second time after ``h1_scored_at`` or ``h1_result``."""
+
+
+class H1ResultDeleted(ValueError):
+    """Raised when ``h1_scored_at`` is set but the ``h1_result`` row was deleted (e.g. forget)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +119,8 @@ class H1Progress:
 class LocalH1Report:
     """Full H1 evaluation for local inspection on this Mac ONLY (NEVER publish; see D9).
 
-    Only ``report.public`` may leave this Mac.
+    Only ``report.public`` may leave this Mac. ``sent_failed`` counts all in-window 50-minute
+    ``failed`` decisions (including any whose outcome ended up unknown).
     """
 
     public: PublicH1Summary
@@ -674,45 +679,60 @@ def store_progress(
     )
 
 
-def evaluate_store(
-    directory: Path,
-    *,
-    tz: tzinfo | None = None,
-    target_decisions: int = TARGET_DECISIONS,
-    min_decisions: int = MIN_DECISIONS,
-    min_days: int = MIN_DAYS,
-    horizon_days: int = HORIZON_DAYS,
-    n_resamples: int = DEFAULT_RESAMPLES,
-    seed: int = DEFAULT_SEED,
-) -> LocalH1Report:
-    """Read-only replay of an already-scored H1 result as of ``h1_scored_at`` (no peeking).
+def _read_h1_result_readonly(directory: Path) -> PublicH1Summary | None:
+    """Read the single ``h1_result`` row in SQLite read-only mode without touching disk."""
+    assert_readable_dir(directory)
+    if not directory.exists() or not has_marker(directory):
+        return None
+    db_path = directory / DB_NAME
+    if db_path.is_symlink():
+        raise StoreUnreadable("pace store cannot be read (symlink)")
+    if not db_path.is_file():
+        return None
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    try:
+        db = sqlite3.connect(uri, uri=True, timeout=0.5)
+    except sqlite3.Error:
+        raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
+    try:
+        row = db.execute(
+            "SELECT outcome, lift_points, ci_low_points, ci_high_points, stopped_by_nfr004"
+            " FROM h1_result WHERE id = 1"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None  # older store created before h1_result table existed
+    except sqlite3.Error:
+        raise StoreUnreadable("pace store cannot be read (damaged or locked)") from None
+    finally:
+        db.close()
 
-    Refuses until ``score_h1_once`` has recorded ``h1_scored_at`` in ``settings.toml``.
+    if row is None:
+        return None
+    return PublicH1Summary(
+        outcome=row[0],
+        lift_points=float(row[1]) if row[1] is not None else None,
+        ci_low_points=float(row[2]) if row[2] is not None else None,
+        ci_high_points=float(row[3]) if row[3] is not None else None,
+        stopped_by_nfr004=bool(row[4]),
+    )
+
+
+def evaluate_store(directory: Path) -> PublicH1Summary:
+    """Read-only replay of the stored publishable H1 summary (computes nothing, no peeking).
+
+    Returns the single ``h1_result`` row stored by ``score_h1_once``. Refuses with
+    ``H1NotScored`` before scoring, or ``H1ResultDeleted`` if ``h1_scored_at`` is set in
+    ``settings.toml`` but the row was deleted (for example by ``forget``).
     """
     config = load_config(directory)
-    if config.h1_scored_at is None:
-        raise H1NotScored("H1 has not been scored yet; use store_progress() or score_h1_once()")
-    if config.h1_started_at is None:
-        raise H1NotStarted("h1_started_at is missing from settings.toml")
-
-    decisions, paused_days = _read_store_readonly(
-        directory, since=config.h1_started_at, until=config.h1_scored_at
-    )
-    return evaluate_h1(
-        decisions,
-        now=config.h1_scored_at,
-        paused_days=paused_days,
-        started_at=config.h1_started_at,
-        tz=tz,
-        settings=config.settings,
-        target_decisions=target_decisions,
-        min_decisions=min_decisions,
-        min_days=min_days,
-        horizon_days=horizon_days,
-        n_resamples=n_resamples,
-        seed=seed,
-        require_ready=True,
-    )
+    stored = _read_h1_result_readonly(directory)
+    if stored is not None:
+        return stored
+    if config.h1_scored_at is not None:
+        raise H1ResultDeleted(
+            "H1 was already scored and its stored result was deleted; H1 is not scored again"
+        )
+    raise H1NotScored("H1 has not been scored yet; use store_progress() or score_h1_once()")
 
 
 def score_h1_once(
@@ -727,11 +747,11 @@ def score_h1_once(
     n_resamples: int = DEFAULT_RESAMPLES,
     seed: int = DEFAULT_SEED,
 ) -> LocalH1Report:
-    """Score H1 once when ready, record ``h1_scored_at``, and stop holding back nudges.
+    """Score H1 once when ready, persist ``h1_result`` then ``h1_scored_at``, and stop hold-back.
 
-    Refuses if H1 was never started (``h1_active`` / ``h1_started_at``), if ``h1_scored_at`` is
-    already set (NFR-002), or if readiness is not yet met. Setting ``h1_scored_at`` starts
-    FR-016's 14-day post-scoring retention window.
+    Refuses if H1 was never started (``h1_active`` / ``h1_started_at``), if either ``h1_result``
+    or ``h1_scored_at`` is already present (crash-safe once-only scoring, NFR-002), or if
+    readiness is not yet met.
     """
     if not math.isfinite(now):
         raise ValueError("now must be a finite timestamp")
@@ -749,29 +769,31 @@ def score_h1_once(
         if not config.h1_active or config.h1_started_at is None:
             raise H1NotStarted("H1 has not been started (h1_active and h1_started_at required)")
 
-        if db_path.is_file():
-            with PaceStore(directory) as store:
-                decisions = store.decisions(since=config.h1_started_at)
-                paused_days = store.paused_days()
-        else:
-            decisions = []
-            paused_days = []
+        with PaceStore(directory) as store:
+            if store.load_h1_result() is not None:
+                raise H1AlreadyScored("H1 has already been scored once (NFR-002)")
+            decisions = store.decisions(since=config.h1_started_at)
+            paused_days = store.paused_days()
 
-        report = evaluate_h1(
-            decisions,
-            now=now,
-            paused_days=paused_days,
-            started_at=config.h1_started_at,
-            tz=tz,
-            settings=config.settings,
-            target_decisions=target_decisions,
-            min_decisions=min_decisions,
-            min_days=min_days,
-            horizon_days=horizon_days,
-            n_resamples=n_resamples,
-            seed=seed,
-            require_ready=True,
-        )
+            report = evaluate_h1(
+                decisions,
+                now=now,
+                paused_days=paused_days,
+                started_at=config.h1_started_at,
+                tz=tz,
+                settings=config.settings,
+                target_decisions=target_decisions,
+                min_decisions=min_decisions,
+                min_days=min_days,
+                horizon_days=horizon_days,
+                n_resamples=n_resamples,
+                seed=seed,
+                require_ready=True,
+            )
+            # Store h1_result first, then h1_scored_at in settings (SPEC 0.7): a crash between
+            # the two still marks H1 as scored and preserves the publishable summary.
+            store.save_h1_result(report.public, scored_at=now)
+
         updated_settings = dataclasses.replace(config.settings, hold_back_pairs=False)
         updated_config = PaceConfig(
             settings=updated_settings,
@@ -911,6 +933,7 @@ __all__ = [
     "H1NotScored",
     "H1NotStarted",
     "H1Progress",
+    "H1ResultDeleted",
     "LocalH1Report",
     "OutcomeKind",
     "any_annoyance_stop",

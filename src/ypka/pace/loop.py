@@ -88,11 +88,13 @@ class Loop:
                 return  # and nothing was read
             paused = stored.paused_until is not None and stored.paused_until > now
             settings = config.settings
-            hold_back_ended = config.h1_scored_at is not None or (
-                config.h1_started_at is not None
-                and now >= config.h1_started_at + H1_HORIZON_SECONDS
+            hold_back_allowed = (
+                config.h1_active
+                and config.h1_started_at is not None
+                and config.h1_scored_at is None
+                and config.h1_started_at <= now < config.h1_started_at + H1_HORIZON_SECONDS
             )
-            if settings.hold_back_pairs and hold_back_ended:
+            if settings.hold_back_pairs and not hold_back_allowed:
                 settings = dataclasses.replace(settings, hold_back_pairs=False)
             rules = PaceRules(settings, state=stored.state, tz=self._tz, coin=self._coin)
             result = rules.step(

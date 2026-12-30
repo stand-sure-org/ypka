@@ -17,6 +17,7 @@ from ypka.pace import (
     H1NotReady,
     H1NotScored,
     H1NotStarted,
+    H1ResultDeleted,
     PaceConfig,
     PaceRules,
     PaceStore,
@@ -30,6 +31,7 @@ from ypka.pace import (
     evaluate_h1,
     evaluate_store,
     fisher_exact_two_sided,
+    forget,
     format_local_h1,
     format_public_h1,
     h1_progress,
@@ -37,6 +39,7 @@ from ypka.pace import (
     save_config,
     score_h1_once,
     start_h1,
+    status,
     store_progress,
 )
 from ypka.pace.loop import Loop
@@ -154,23 +157,204 @@ def test_evaluate_store_refuses_before_scoring_and_replays_exact_scored_result(
     assert prog.ready is True
     assert prog.settled_known == 180
     with pytest.raises(H1NotScored):
-        evaluate_store(pace_dir, tz=UTC)
+        evaluate_store(pace_dir)
     assert sorted(p.name for p in pace_dir.iterdir()) == before_entries
 
-    # Score once, then evaluate_store replays the exact result as of h1_scored_at (even if more
-    # decisions arrive later).
+    # Score once, then expire all decisions 15 days later: evaluate_store replays the EXACT
+    # stored PublicH1Summary from h1_result without recomputing.
     scored = score_h1_once(pace_dir, now=score_now, tz=UTC, n_resamples=1000)
+    assert scored.public.outcome == "shown"
+    assert evaluate_store(pace_dir) == scored.public
+
+    updated = load_config(pace_dir)
+    with PaceStore(pace_dir) as store:
+        deleted, _ = store.expire(score_now + 15 * DAY_S, config=updated, tz=UTC)
+        assert deleted == 180
+        assert store.decisions() == []
+
+    # Even with all decisions deleted, evaluate_store returns the exact scored PublicH1Summary!
+    assert evaluate_store(pace_dir) == scored.public
+
+    # After forget deletes pace.db (and h1_result), evaluate_store reports H1ResultDeleted and
+    # H1 cannot be scored again.
+    assert forget(pace_dir) is True
+    with pytest.raises(H1ResultDeleted):
+        evaluate_store(pace_dir)
+    with pytest.raises(H1AlreadyScored):
+        score_h1_once(pace_dir, now=score_now + 16 * DAY_S, tz=UTC)
+
+
+def test_crash_between_h1_result_write_and_settings_still_blocks_second_scoring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SPEC 0.7: h1_result is saved first; crash before settings save cannot cause re-scoring."""
+    import ypka.pace.h1 as h1_mod
+
+    pace_dir = tmp_path / "pace"
+    t0 = BASE_DT.timestamp()
+    start_h1(pace_dir, now=t0)
+    study = _make_paired_study(days=36, per_day=5, p_sent=0.70, p_held=0.35, seed=19, start_ts=t0)
+    with PaceStore(pace_dir) as store:
+        for d in study:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+
+    def crash_save(*_: object) -> None:
+        raise OSError("power lost")
+
+    monkeypatch.setattr(h1_mod, "save_config", crash_save)
+    score_now = t0 + 40 * DAY_S
+    with pytest.raises(OSError, match="power lost"):
+        score_h1_once(pace_dir, now=score_now, tz=UTC, n_resamples=500)
+
+    # h1_scored_at is still None, yet h1_result exists -> replay works and re-scoring fails.
+    assert load_config(pace_dir).h1_scored_at is None
+    assert evaluate_store(pace_dir).outcome == "shown"
+    with pytest.raises(H1AlreadyScored):
+        score_h1_once(pace_dir, now=score_now + 60.0, tz=UTC, n_resamples=500)
+
+
+@pytest.mark.parametrize(
+    ("h1_active", "started_offset", "scored_offset", "run_offset"),
+    [
+        # Three hand-edited settings.toml cases without a valid active started H1 window:
+        (False, None, None, 0.0),  # hold_back_pairs=True, never started
+        (True, None, None, 0.0),  # h1_active=True, missing h1_started_at
+        (False, 0.0, None, DAY_S),  # h1_started_at set, h1_active=False
+        # Outside the 12-week window or already scored:
+        (True, DAY_S, None, 0.0),  # before h1_started_at
+        (True, 0.0, DAY_S, 2 * DAY_S),  # already scored
+        (True, 0.0, None, 84 * DAY_S + MIN_S),  # 12 weeks + 1 minute
+    ],
+)
+def test_loop_never_holds_back_outside_active_started_unscored_12w_window(
+    tmp_path: Path,
+    h1_active: bool,
+    started_offset: float | None,
+    scored_offset: float | None,
+    run_offset: float,
+) -> None:
+    """Review item 2: loop holds back ONLY inside active, started, unscored [start, start+12w)."""
+    t0 = BASE_DT.timestamp()
+    pace_dir = tmp_path / "pace"
+    started = None if started_offset is None else t0 + started_offset
+    scored = None if scored_offset is None else t0 + scored_offset
+    save_config(
+        pace_dir,
+        PaceConfig(
+            settings=Settings(hold_back_pairs=True, quiet_hours=None),
+            h1_active=h1_active,
+            h1_started_at=started,
+            h1_scored_at=scored,
+        ),
+    )
+
+    class _ActiveSignals:
+        def idle_seconds(self) -> float:
+            return 0.0
+
+        def is_locked(self) -> bool:
+            return False
+
+        def slept_since_last_look(self) -> float:
+            return 0.0
+
+        def busy(self, now: float) -> tuple[BusySpan, ...] | None:
+            return None
+
+    class _FakeNudger:
+        def __init__(self) -> None:
+            self.shown: list[str] = []
+
+        def show(self, rule: str, nudge_id: str) -> bool:
+            self.shown.append(rule)
+            return True
+
+        def recall(self, nudge_id: str) -> bool:
+            return True
+
+    nudger = _FakeNudger()
+    loop = Loop(
+        pace_dir,
+        _ActiveSignals(),
+        nudger=lambda: nudger,  # type: ignore[arg-type,return-value]
+        tz=UTC,
+        coin=lambda: False,
+    )
+    decision_at = t0 + run_offset
+    start_round = decision_at - 50 * MIN_S
+    for i in range(51):
+        loop.round(start_round + i * MIN_S)
+
+    assert nudger.shown == ["first"]
+    with PaceStore(pace_dir) as store:
+        decs = store.decisions()
+    assert len(decs) == 1
+    assert decs[0].status == "sent"
+
+
+def test_unscored_h1_status_prompt_and_four_week_retention_cap(tmp_path: Path) -> None:
+    """SPEC 0.7: 4w grace after 12w even if unscored; earlier of (scored+2w, end+4w) wins."""
+    pace_dir = tmp_path / "pace"
+    t0 = BASE_DT.timestamp()
+    start_h1(pace_dir, now=t0)
+    study = _make_paired_study(days=12, per_day=4, p_sent=0.75, p_held=0.25, seed=5, start_ts=t0)
+    with PaceStore(pace_dir) as store:
+        for d in study:
+            store._db.execute(
+                "INSERT INTO decisions"
+                " (time, rule, status, delayed, active_step, breaks_today,"
+                " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.time, d.rule, d.status, 0, d.active_step, 0, d.next_break, 0),
+            )
+        store._db.commit()
+
+    cfg = load_config(pace_dir)
+    # At 12w + 1d (unscored): status asks to score, rows are kept.
+    at_12w_1d = t0 + 85 * DAY_S
+    st_text = status(pace_dir, now=at_12w_1d, tz=UTC)
+    assert "H1 is over" in st_text
+    assert "score" in st_text
+    with PaceStore(pace_dir) as store:
+        assert store.expire(at_12w_1d, config=cfg, tz=UTC) == (0, 0)
+
+    # Earlier-date cap: if scored late at week 15 (105d), rows still expire at 16w (112d),
+    # NOT at week 17 (119d = scored + 14d).
+    late_scored_cfg = PaceConfig(
+        settings=cfg.settings,
+        h1_active=True,
+        h1_started_at=t0,
+        h1_scored_at=t0 + 105 * DAY_S,
+    )
+    with PaceStore(pace_dir) as store:
+        assert store.expire(t0 + 111 * DAY_S, config=late_scored_cfg, tz=UTC) == (0, 0)
+        # Verify cutoff applies at 113d even when scored at 105d (113d < 119d, but 113d > 112d).
+        deleted_early, _ = store.expire(t0 + 113 * DAY_S, config=late_scored_cfg, tz=UTC)
+        assert deleted_early == len(study)
+
+    # At 16w + 1d (unscored): normal deletion applies too, and scoring on expired rows closes as
+    # "not shown" with None lift/CI.
+    at_16w_1d = t0 + 113 * DAY_S
     with PaceStore(pace_dir) as store:
         store._db.execute(
             "INSERT INTO decisions"
             " (time, rule, status, delayed, active_step, breaks_today,"
             " next_break, next_break_unknown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (score_now + 3600.0, "first", "sent", 0, 50, 0, None, 0),
+            (t0 + DAY_S, "first", "sent", 0, 50, 0, None, 0),
         )
         store._db.commit()
+        deleted, _ = store.expire(at_16w_1d, config=cfg, tz=UTC)
+        assert deleted == 1
 
-    replayed = evaluate_store(pace_dir, tz=UTC, n_resamples=1000)
-    assert replayed == scored
+    late_report = score_h1_once(pace_dir, now=at_16w_1d, tz=UTC)
+    assert late_report.public.outcome == "not shown"
+    assert late_report.public.lift_points is None
+    assert evaluate_store(pace_dir) == late_report.public
 
 
 def test_h1_started_at_excludes_trial_week_from_horizon_and_requires_h1_active(
@@ -442,7 +626,7 @@ def test_h1_refuted_and_shown_precedence_and_not_shown_verdicts() -> None:
     exact_zero: list[StoredDecision] = []
     for day_idx in range(36):
         dt = t0 + day_idx * DAY_S
-        for slot, (status, broke) in enumerate(
+        for slot, (arm_status, broke) in enumerate(
             [
                 ("sent", True),
                 ("held back", True),
@@ -453,7 +637,7 @@ def test_h1_refuted_and_shown_precedence_and_not_shown_verdicts() -> None:
             ]
         ):
             ts = dt + slot * 3600.0
-            exact_zero.append(_dec(ts, status=status, next_break=ts + 120.0 if broke else None))
+            exact_zero.append(_dec(ts, status=arm_status, next_break=ts + 120.0 if broke else None))
     r_ref = evaluate_h1(exact_zero, now=t0 + 40 * DAY_S, started_at=t0, tz=UTC, n_resamples=1000)
     assert r_ref.public.outcome == "refuted"
     assert r_ref.public.ci_high_points is not None
@@ -680,15 +864,17 @@ def test_end_to_end_rules_store_start_score_once_and_retention(tmp_path: Path) -
     assert updated.settings.hold_back_pairs is False
 
     # Replay via read-only evaluate_store matches identically; second score_h1_once refuses.
-    assert evaluate_store(pace_dir, tz=UTC, n_resamples=1000) == final
+    assert evaluate_store(pace_dir) == final.public
     with pytest.raises(H1AlreadyScored):
         score_h1_once(pace_dir, now=score_now + 60.0, tz=UTC, n_resamples=1000)
 
-    # FR-016: rows are kept for 14 days after scoring and expire after 14 days.
+    # FR-016: rows are kept for 14 days after scoring and expire after 14 days, while the stored
+    # h1_result summary remains replayable until forget.
     with PaceStore(pace_dir) as store:
         assert store.expire(score_now + 13 * DAY_S, config=updated, tz=UTC) == (0, 0)
         deleted, _ = store.expire(score_now + 15 * DAY_S, config=updated, tz=UTC)
         assert deleted > 0
+    assert evaluate_store(pace_dir) == final.public
 
 
 def test_public_h1_format_passes_push_checks_for_all_outcomes_including_unestimable() -> None:

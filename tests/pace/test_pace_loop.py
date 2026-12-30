@@ -143,7 +143,14 @@ def test_a_nudge_that_could_not_be_handed_over_has_failed(day: Day) -> None:
 
 def test_a_nudge_held_back_is_stored_and_not_shown(tmp_path: Path) -> None:
     day = Day(tmp_path / "pace")
-    save_config(day.dir, PaceConfig(settings=Settings(hold_back_pairs=True)))
+    save_config(
+        day.dir,
+        PaceConfig(
+            settings=Settings(hold_back_pairs=True),
+            h1_active=True,
+            h1_started_at=START,
+        ),
+    )
     day.loop = Loop(day.dir, day.person, nudger=lambda: day.dog, tz=UTC, coin=lambda: False)
     day.minutes(60)
     assert day.kinds == []

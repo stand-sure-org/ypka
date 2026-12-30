@@ -1,4 +1,4 @@
--- Harmless look-alike: exact 3 SPEC 0.3 tables (FR-015) plus an index.
+-- Harmless look-alike: exact 4 SPEC 0.7 tables (FR-015) plus an index.
 CREATE TABLE decisions (
     time REAL NOT NULL,
     rule TEXT NOT NULL CHECK (rule IN ('first', 'firm')),
@@ -39,6 +39,16 @@ CREATE TABLE current_state (
     paused_until REAL,
     active_nudge_id TEXT,
     off INTEGER NOT NULL DEFAULT 0 CHECK (off IN (0, 1))
+);
+
+CREATE TABLE h1_result (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    scored_at REAL NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('shown', 'refuted', 'not shown')),
+    lift_points REAL,
+    ci_low_points REAL,
+    ci_high_points REAL,
+    stopped_by_nfr004 INTEGER NOT NULL CHECK (stopped_by_nfr004 IN (0, 1))
 );
 
 CREATE INDEX idx_decisions_time ON decisions (time);

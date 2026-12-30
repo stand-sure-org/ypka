@@ -278,8 +278,17 @@ TABLES = {
         "active_nudge_id",
         "off",
     },
+    "h1_result": {
+        "id",
+        "scored_at",
+        "outcome",
+        "lift_points",
+        "ci_low_points",
+        "ci_high_points",
+        "stopped_by_nfr004",
+    },
 }
-"""SPEC 0.3 FR-015. A change here is a change to what pace keeps, so it needs the SPEC to change."""
+"""SPEC 0.7 FR-015. A change here is a change to what pace keeps, so it needs the SPEC to change."""
 
 
 def _only_tables(action: int, arg: str | None, *_: object) -> int:
@@ -320,7 +329,7 @@ def check_schema(path: str, sql: str, line: int) -> list[Problem]:
                 return bad
             keys = [row[1] for row in info if row[5]]
             one_row = keys == ["id"] and re.search(r"CHECK\s*\(\s*id\s*=\s*1\s*\)", source, re.I)
-            if name == "current_state" and not one_row:
+            if name in ("current_state", "h1_result") and not one_row:
                 return bad
     except sqlite3.Error:
         return bad
