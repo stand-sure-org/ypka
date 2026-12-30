@@ -1,0 +1,11 @@
+tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+parent 1111111111111111111111111111111111111111
+author stand-sure-ai[bot] <270459318+stand-sure-ai[bot]@users.noreply.github.com> 1798650000 -0500
+committer stand-sure-ai[bot] <270459318+stand-sure-ai[bot]@users.noreply.github.com> 1798650000 -0500
+
+feat(pace): reject gpgsig headers on agent commits
+
+This commit is unsigned; the word gpgsig only appears in the message body,
+not in the commit object header.
+
+Co-Authored-By: Example AI <noreply@anthropic.com>
