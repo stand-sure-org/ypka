@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -289,3 +290,72 @@ def test_run_goes_on_after_a_bad_minute_and_says_so_once(
         run(tmp_path / "pace", signals=person, clock=lambda: START + 15.0, wait=wait)
     assert waits == [45.0, 45.0, 45.0]
     assert capsys.readouterr().err == "pace: a minute was skipped (SignalUnavailable)\n"
+
+
+def test_pause_and_resume_in_one_minute_start_a_new_stretch(day: Day) -> None:
+    day.minutes(52)
+    day.command("pause")
+    day.command("resume")
+    with day.store() as store:
+        stored = store.load_state()
+    assert stored.state.active_seconds == 0.0
+    assert stored.state.nudge_on_screen is False
+    assert stored.state.last_tick is not None  # a break is still noticed while paused
+    day.minutes(49)
+    assert day.kinds == ["first", "recall"]
+
+
+@pytest.mark.parametrize("word", ["pause", "off"])
+def test_a_pause_changes_nothing_when_pace_is_off(
+    day: Day, word: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    day.command("off")
+    day.now += 86_400.0
+    capsys.readouterr()
+    assert day.command(word) == 0
+    assert "already off" in capsys.readouterr().out
+    with day.store() as store:
+        assert store.load_state().paused_until is None
+        assert len(store.paused_days()) == 1
+
+
+def test_forget_while_showing_leaves_no_store_behind(day: Day) -> None:
+    day.dog.meanwhile = lambda: day.command("forget")
+    day.minutes(51)
+    assert day.kinds[-1] == "recall"
+    assert not (day.dir / "pace.db").exists()
+
+
+def test_forget_recalls_the_nudge_it_deleted(day: Day, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A nudge that is stored just before ``forget`` gets the lock must not escape."""
+    from ypka.pace import store as pace_store
+
+    day.minutes(1)
+    real, slipped_in = pace_store.locked, []
+
+    def late(directory: Path, **more: float) -> object:
+        if not slipped_in:
+            slipped_in.append(True)
+            with day.store() as store:
+                stored = store.load_state()
+                store.save_state(stored.state, paused_until=None, active_nudge_id="late", off=False)
+        return real(directory, **more)
+
+    monkeypatch.setattr(pace_store, "locked", late)
+    day.command("forget")
+    assert day.dog.calls == [("recall", "late")]
+
+
+def test_run_survives_a_damaged_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def damaged(*_: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    def stop(_: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Loop, "round", damaged)
+    with pytest.raises(KeyboardInterrupt):
+        run(tmp_path / "pace", signals=Person(), clock=lambda: START, wait=stop)
+    assert "OperationalError" in capsys.readouterr().err

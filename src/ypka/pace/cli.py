@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 import time
 from collections.abc import Callable, Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
 
-from ypka.pace.config import default_dir, has_marker
+from ypka.pace.config import default_dir
 from ypka.pace.loop import run
 from ypka.pace.nudge import Nudger, pick
-from ypka.pace.store import Busy, PaceStore, StoreUnreadable, forget, locked, status, why
+from ypka.pace.store import Busy, PaceStore, StoreUnreadable, forget_all, locked, status, why
 from ypka.pace.types import State
 
 MAX_PAUSE_MINUTES = 7 * 24 * 60
@@ -61,11 +62,10 @@ def main(
             print(why(directory, now=ref_now, tz=tz))
             return 0
         if args.command == "run":
-            run(directory)
+            run(directory, nudger=nudger)
             return 0
         if args.command == "forget":
-            on_screen = _nudge_on_screen(directory)
-            removed = forget(directory)
+            removed, on_screen = forget_all(directory)
             _recall(on_screen, nudger)
             print("pace store and logs deleted (settings kept)" if removed else "nothing to forget")
             return 0
@@ -99,6 +99,9 @@ def _control(
             store.log_event("resumed", now=now, tz=tz)
             return None, "pace resumed"
 
+        if stored.off:
+            return None, "pace is already off; `resume` turns it on again"
+
         today = datetime.fromtimestamp(now, tz).strftime("%Y-%m-%d")
         asked_before = store.annoyance_triggered(today)
         off = args.command == "off"
@@ -116,16 +119,29 @@ def _control(
             # Nothing is read from here on, so what came after a recent nudge stays unknown.
             store.mark_unknown_gap(now, now)
         store.save_state(
-            _without_the_stretch(stored.state) if off else stored.state,
+            _only_the_day(stored.state) if off else _without_the_stretch(stored.state),
             paused_until=None if off else now + args.minutes * 60.0,
             active_nudge_id=None,
-            off=off or stored.off,
+            off=off,
         )
         return stored.active_nudge_id, message
 
 
 def _without_the_stretch(state: State) -> State:
-    """Active time starts from zero after ``off`` (FR-006), while the day's limits still count."""
+    """Active time starts from zero after a pause (FR-006), and a break is still noticed."""
+    return dataclasses.replace(
+        state,
+        active_seconds=0.0,
+        first_fired=False,
+        firm_fired=False,
+        first_delayed=False,
+        firm_delayed=False,
+        nudge_on_screen=False,
+    )
+
+
+def _only_the_day(state: State) -> State:
+    """Nothing is known about the time while pace is off, but the day's limits still count."""
     return State(
         day=state.day,
         first_decisions_today=state.first_decisions_today,
@@ -133,16 +149,6 @@ def _without_the_stretch(state: State) -> State:
         breaks_today=state.breaks_today,
         pair_next=state.pair_next,
     )
-
-
-def _nudge_on_screen(directory: Path) -> str | None:
-    if not has_marker(directory):
-        return None
-    try:
-        with locked(directory), PaceStore(directory) as store:
-            return store.load_state().active_nudge_id
-    except StoreUnreadable:
-        return None  # `forget` must work on a damaged store too
 
 
 def _recall(nudge_id: str | None, nudger: Callable[[], Nudger]) -> None:

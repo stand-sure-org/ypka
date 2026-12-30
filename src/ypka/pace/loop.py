@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import fcntl
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -19,11 +20,11 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Protocol
 
-from ypka.pace.config import ensure_pace_dir, load_config
+from ypka.pace.config import PaceConfig, ensure_pace_dir, load_config
 from ypka.pace.nudge import Nudger, new_id, pick
 from ypka.pace.rules import Coin, PaceRules
 from ypka.pace.signals import SignalUnavailable, SleepMeter, idle_seconds, is_locked
-from ypka.pace.store import Busy, LogEvent, PaceStore, StoreUnreadable, locked
+from ypka.pace.store import DB_NAME, Busy, LogEvent, PaceStore, StoreUnreadable, locked
 from ypka.pace.types import BusySpan, Decision, Sample
 
 RUN_LOCK = "run.lock"
@@ -80,7 +81,7 @@ class Loop:
         self._slept += self._signals.slept_since_last_look()
         config = load_config(self._dir)
         with locked(self._dir), PaceStore(self._dir) as store:
-            self._expire_once_a_day(store, now)
+            self._expire_once_a_day(store, now, config)
             stored = store.load_state()
             if stored.off:
                 self._slept = 0.0
@@ -135,7 +136,13 @@ class Loop:
 
     def _settle(self, decision: Decision, nudge_id: str, handed_over: bool) -> bool:
         """Store how the hand-over went. True if somebody took the nudge back meanwhile."""
-        with locked(self._dir), PaceStore(self._dir) as store:
+        with locked(self._dir):
+            if not (self._dir / DB_NAME).exists():
+                return True  # `forget` came in between: don't make a new store
+            return self._settle_in(decision, nudge_id, handed_over)
+
+    def _settle_in(self, decision: Decision, nudge_id: str, handed_over: bool) -> bool:
+        with PaceStore(self._dir) as store:
             if handed_over:
                 known = store.confirm_sent(decision.at)
                 if known:
@@ -153,10 +160,10 @@ class Loop:
                 self._log(store, "nudge_failed", decision.at)
         return False
 
-    def _expire_once_a_day(self, store: PaceStore, now: float) -> None:
+    def _expire_once_a_day(self, store: PaceStore, now: float, config: PaceConfig) -> None:
         today = datetime.fromtimestamp(now, self._tz).strftime("%Y-%m-%d")
         if today != self._expired_on:
-            store.expire(now, config=load_config(self._dir), tz=self._tz)
+            store.expire(now, config=config, tz=self._tz)
             self._expired_on = today
 
     def _log(self, store: PaceStore, event: LogEvent, now: float) -> None:
@@ -194,7 +201,14 @@ def run(
             try:
                 loop.round(clock())
                 trouble = ""
-            except (Busy, StoreUnreadable, SignalUnavailable, ValueError, OSError) as error:
+            except (
+                Busy,
+                StoreUnreadable,
+                SignalUnavailable,
+                sqlite3.Error,
+                ValueError,
+                OSError,
+            ) as error:
                 # The kind only: a message might hold a path. Once, not every minute.
                 if type(error).__name__ != trouble:
                     trouble = type(error).__name__
