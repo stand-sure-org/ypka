@@ -1,0 +1,16 @@
+# Pace as a signed app: it looks once a minute at how long the Mac was not used (SPEC FR-020).
+# Installed and removed by deploy/app.sh pace. It runs a pinned release, never a checkout.
+
+[app]
+id = "org.stand-sure.ypka-pace"
+name = "ypka Pace"
+arguments = ["~/.local/share/ypka-pace/current/.venv/bin/python", "-P", "-m", "ypka.pace", "run"]
+
+[launchd]
+label = "org.stand-sure.ypka-pace"
+working_directory = "/"
+log_path = "~/Library/Logs/ypka-pace.log"
+run_at_load = true
+# It runs all the time, since sleep can only be measured by a program that was there before it.
+keep_alive = true
+umask = 0o077

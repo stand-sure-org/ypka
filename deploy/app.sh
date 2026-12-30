@@ -2,12 +2,12 @@
 # Install or remove one of ypka's background jobs on this Mac.
 #   deploy/app.sh <job> install <commit on origin/main>
 #   deploy/app.sh <job> remove          stops it; what it saved stays
-# Jobs: email-recorder, digest. Each runs a pinned release of its own, never this checkout.
+# Jobs: email-recorder, digest, pace. Each runs a pinned release of its own, never this checkout.
 # PYXIS_SIGN: SHA-1 of the signing identity. PYXIS_DIR: where pyxis is.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage() { echo "usage: $0 email-recorder|digest install <commit> | remove" >&2; exit 2; }
+usage() { echo "usage: $0 email-recorder|digest|pace install <commit> | remove" >&2; exit 2; }
 job="${1:-}"
 case "$job" in
 email-recorder)
@@ -17,6 +17,10 @@ email-recorder)
 digest)
   root="$HOME/.local/share/ypka-digest"
   kept="The pages and what is saved for the next one are still in ypka's digest directory."
+  ;;
+pace)
+  root="$HOME/.local/share/ypka-pace"
+  kept="Its settings and records are still there; \`python -m ypka.pace forget\` deletes the records."
   ;;
 *) usage ;;
 esac

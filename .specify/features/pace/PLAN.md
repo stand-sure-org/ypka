@@ -1,8 +1,8 @@
 # Plan: pace
 
-**Version:** 0.4 (P3b in review)
+**Version:** 0.5 (P5 starts)
 **Date:** 2026-12-30
-**Changes:** v0.4: from SPEC 0.5. P1 is done but for the calendar and D18, and P3b does not wait for them: pace works from input alone (FR-003). v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
+**Changes:** v0.5: P3b is done; the owner said yes to a trial week (P5). v0.4: from SPEC 0.5. P1 is done but for the calendar and D18, and P3b does not wait for them: pace works from input alone (FR-003). v0.3: from DECISION 0.3 and SPEC 0.4. Card P3b, which nobody had seen was missing; P3 went to claude.seesaw; what is done; pace's numbers so far. v0.2: from DECISION 0.2 and SPEC 0.2. Owners as they chose; a lead per phase; C1, C3 to C7 changed; the same numbers kept for email and pace. v0.1: first version.
 
 | Step | Work | Who | Reviews | Points | Needs | Done when |
 |---|---|---|---|---|---|---|
@@ -11,7 +11,7 @@
 | P2, **done** | The rules, on invented days | gemini.ypka | claude.ypka | 5 | P1 | FR-004 to FR-012 are tested with a fake clock |
 | P3, **done** | Showing and recalling a nudge, both ways | claude.seesaw | gemini.ypka | 3 | - | FR-013 and FR-014 are tested; a dog comes and is recalled |
 | P4, **done** | Store, `status`, `why`, `forget` | gemini.seesaw; claude.ypka commits it | claude.seesaw | 3 | P2 | FR-015 to FR-017 are tested |
-| P3b | The loop that ties them together | claude.ypka | gemini.ypka | 5 | P1, P3, P4 | FR-020 is tested, with a pause, `off` and `forget` in the middle of a round |
+| P3b, **done** | The loop that ties them together | claude.ypka | gemini.ypka | 5 | P1, P3, P4 | FR-020 is tested, with a pause, `off` and `forget` in the middle of a round |
 | P5 | Install for the owner, one week of breaks | claude.ypka | gemini.seesaw | 2 | P0 to P4 with P3b, the owner's yes | A week without a wrong nudge that a rule should have stopped |
 | P6 | H1's test | gemini.ypka | claude.seesaw | 5 | P5, D16 | NFR-002 is answered once |
 
