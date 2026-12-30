@@ -611,8 +611,7 @@ def evaluate_h1(
 def start_h1(directory: Path, *, now: float) -> PaceConfig:
     """Switch H1 on in ``settings.toml``: sets ``h1_active``, ``h1_started_at``, and hold-back.
 
-    Refuses if ``h1_scored_at`` is set or a stored ``h1_result`` row still exists in ``pace.db``
-    (``forget`` clears the stored result).
+    Refuses if ``h1_scored_at`` is set or a stored ``h1_result`` row already exists in ``pace.db``.
     """
     if not math.isfinite(now):
         raise ValueError("now must be a finite timestamp")
@@ -621,9 +620,7 @@ def start_h1(directory: Path, *, now: float) -> PaceConfig:
         if config.h1_scored_at is not None:
             raise H1AlreadyScored("H1 has already been scored once (NFR-002)")
         if _read_h1_result_readonly(directory) is not None:
-            raise H1AlreadyScored(
-                "a stored H1 result already exists in the store; `forget` clears it"
-            )
+            raise H1AlreadyScored("H1 already has a stored result; it is scored only once")
         if config.h1_active and config.h1_started_at is not None:
             raise ValueError("H1 has already been started")
         updated = PaceConfig(

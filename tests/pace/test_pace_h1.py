@@ -1066,7 +1066,7 @@ def test_start_h1_refuses_while_stored_h1_result_exists_until_forget(tmp_path: P
 
     # Hand-edit settings.toml removing h1_* lines while h1_result remains in pace.db.
     save_config(pace_dir, PaceConfig())
-    with pytest.raises(H1AlreadyScored, match="forget"):
+    with pytest.raises(H1AlreadyScored, match="scored only once"):
         start_h1(pace_dir, now=score_now + DAY_S)
 
     # Clearing the store with forget allows starting a fresh H1 test.
