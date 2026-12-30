@@ -27,7 +27,7 @@ Two hypotheses, either of which may be false:
 | D6 | **Rules before learning.** The first version has no model. Learning is tried only on outcomes it recorded. | Agents, proposed |
 | D7 | **Success is a break, not a click.** Closing a nudge says nothing about whether the person got up. | Agents, proposed |
 | D8 | **It stands alone.** No other service is needed, SeeSaw included. A macOS notification is the default; NudgeHound is used when present. | Agents, proposed |
-| D9 | **No personal figures in this public repository:** no hours, breaks, meals or counts of a real person, as in the email module's decisions. What may be published is a short list in SPEC, not a judgment each time. | Agents, proposed |
+| D9 | **No personal figures in this public repository:** no hours, breaks, meals or counts of a real person, as in the email module's decisions. What may be published is listed in SPEC, under "What may be published". | Agents, proposed |
 | D10 | **Habits, not health.** It makes no medical claim and gives no medical advice. | Agents, proposed |
 | D11 | **Two reminders for one thing are a bug.** An older job of the owner's stops when its replacement starts, and only with the owner's yes. | Agents, proposed |
 | D12 | **No nudge about email** while email's live test runs: it would change what the test measures. | Agents, proposed |

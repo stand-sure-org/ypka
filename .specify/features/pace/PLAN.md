@@ -30,7 +30,7 @@ it failed:
 
 Unchanged: review by the other model family, one round of evidence to settle a disagreement, and bars fixed before results.
 
-**C1's checks.** Each must fail on an invented example: an agent's commit with a signature; a database, log, key or
+**C1's checks.** Until P0 is done, the reviewer checks these by hand. Each must fail on an invented example: an agent's commit with a signature; a database, log, key or
 ledger file; a home directory path or real mail address in pace's files; an import of a network, window or
 Accessibility interface, or of another ypka module, in pace; a wider calendar type or store table than SPEC allows; a
 count of hours, breaks or nudges in `reviews/`, which is a tripwire and no proof. The owner's global git hooks are not
