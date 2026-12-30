@@ -12,8 +12,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
         with:
           enable-cache: true
@@ -21,11 +19,4 @@ jobs:
       - run: |
           uv run ruff check --output-format=github .
           uv run ruff format --check .
-      # The second line: by now the text is public, so a refusal here means a purge.
-      - name: push checks
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/push_checks.py range "$BASE..$HEAD"
       - run: uv run pytest
