@@ -53,7 +53,7 @@ Two hypotheses, either of which may be false:
 - **Let a language model decide each time.** Rejected: slow, costly, and nobody could say why it nudged.
 
 ## Questions for the owner
-All three were answered on 2026-12-30: D16, D17 and D18. Still to be asked: a yes to install it (P5).
+All three were answered on 2026-12-30: D16, D17 and D18. The owner said yes to installing it for one week (P5) on the same day.
 
 | ID | Question | Until it was answered |
 |---|---|---|

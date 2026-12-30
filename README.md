@@ -48,6 +48,19 @@ An agent then starts `ypka digest serve`, an MCP server on stdin and stdout that
 **email** (planned): learns from the state of your mailbox which messages need you. It only reads.
 See [the decision](.specify/features/email-triage/DECISION.md).
 
+**pace** (first trial): reminds you to take a break when you have worked for 50 minutes, and again at 90. It knows only
+how long ago the keyboard or mouse was used and whether the screen is locked. Nothing leaves your Mac.
+See [the specification](.specify/features/pace/SPEC.md). It can't see your calendar yet, so it may nudge you in a meeting.
+
+```
+uv run python -m ypka.pace run                  # look once a minute, until ctrl-c
+uv run python -m ypka.pace status               # also: why, pause --minutes 30, off, resume
+uv run python -m ypka.pace forget               # delete all it has saved, but the settings
+```
+
+It shows its nudges through [NudgeHound](https://github.com/stand-sure-org/nudgehound) if you have it, otherwise as
+macOS notifications. To have it run by itself: `deploy/app.sh pace install <commit>`, as for the digest.
+
 **github**: says what GitHub knows about pull requests and issues, and what needs attention there, over
 MCP (`python -m ypka.github`). It only reads. Give it a
 [fine-grained token](https://github.com/settings/personal-access-tokens) of its own as `YPKA_GITHUB_TOKEN`, with

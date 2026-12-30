@@ -10,9 +10,10 @@ from pathlib import Path
 import pytest
 
 from ypka import cli
+from ypka.pace import cli as pace_cli
 
 REPO = Path(__file__).parent.parent
-JOBS = {"email-recorder": "ypka-recorder", "digest": "ypka-digest"}
+JOBS = {"email-recorder": "ypka-recorder", "digest": "ypka-digest", "pace": "ypka-pace"}
 
 
 def test_the_manifest_gives_a_command_that_ypka_takes(monkeypatch):
@@ -26,6 +27,18 @@ def test_the_manifest_gives_a_command_that_ypka_takes(monkeypatch):
     assert through == ["/opt/homebrew/bin/fnox", "exec", "--"]
     assert at.hour == 7
     assert app["launchd"]["start_calendar_interval"] == {"minute": 0}
+
+
+def test_paces_manifest_gives_a_command_that_pace_takes(monkeypatch):
+    app = tomllib.loads((REPO / "packaging" / "pace.pyxis.toml").read_text())
+    python, *arguments = app["app"]["arguments"]
+    assert python == "~/.local/share/ypka-pace/current/.venv/bin/python"
+    assert arguments[:3] == ["-P", "-m", "ypka.pace"]
+    seen = []
+    monkeypatch.setattr(pace_cli, "run", lambda directory, **_: seen.append(directory))
+    assert pace_cli.main(arguments[3:]) == 0
+    assert len(seen) == 1
+    assert app["launchd"]["keep_alive"] is True
 
 
 @pytest.fixture
