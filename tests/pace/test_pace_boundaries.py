@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import dataclasses
 import re
 import sys
@@ -34,8 +35,9 @@ FORBIDDEN_IMPORTS = frozenset(
         "ctypes",
     }
 )
-# Only to start Apple's notification tool; the test below holds it to that.
-ALLOWED_HERE = {"nudge.py": {"subprocess"}}
+# Only to start Apple's notification tool, and to ask macOS for a few values. The tests below
+# hold each file to that.
+ALLOWED_HERE = {"nudge.py": {"subprocess"}, "signals.py": {"ctypes"}}
 
 
 def _pace_files() -> list[Path]:
@@ -114,6 +116,132 @@ def test_nudge_starts_only_apples_notification_tool() -> None:
 )
 def test_the_exception_cannot_be_stretched(source: str) -> None:
     assert not _starts_only_osascript(source)
+
+
+C_LIBRARIES = {
+    f"/System/Library/Frameworks/{name}.framework/{name}"
+    for name in ("CoreGraphics", "CoreFoundation")
+}
+C_SIGNALS = {
+    "imports": {"__future__", "ctypes", "math", "time", "collections.abc", "functools"},
+    "names asked of the session": {b"CGSSessionScreenIsLocked", b"kCGSSessionOnConsoleKey"},
+    # Every attribute in the file, so that a new C function can't come in unseen.
+    "attributes": set(
+        [
+            "CDLL",
+            "c_void_p",
+            "c_double",
+            "c_int32",
+            "c_uint32",
+            "c_ulong",
+            "c_ubyte",
+            "c_char_p",
+            "restype",
+            "argtypes",
+            "CGEventSourceSecondsSinceLastEventType",
+            "CGSessionCopyCurrentDictionary",
+            "CFStringCreateWithCString",
+            "CFDictionaryGetValue",
+            "CFGetTypeID",
+            "CFBooleanGetTypeID",
+            "CFBooleanGetValue",
+            "CFRelease",
+            "isfinite",
+            "clock_gettime",
+            "CLOCK_MONOTONIC_RAW",
+            "CLOCK_UPTIME_RAW",
+            "_ask",
+            "_last",
+        ]
+    ),
+    "builtins": set(
+        ["bytes", "RuntimeError", "OSError", "AttributeError", "float", "bool", "max", "tuple"]
+    ),
+}
+
+
+def _asks_macos_only_for_these(source: str) -> bool:
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    imports = {a.name for n in nodes if isinstance(n, ast.Import) for a in n.names}
+    imports |= {n.module or "" for n in nodes if isinstance(n, ast.ImportFrom)}
+    if not imports <= C_SIGNALS["imports"]:
+        return False
+    if any(a.asname for n in nodes if isinstance(n, ast.Import | ast.ImportFrom) for a in n.names):
+        return False
+    if any(isinstance(n, ast.ImportFrom) and n.module == "ctypes" for n in nodes):
+        return False
+    if not {n.attr for n in nodes if isinstance(n, ast.Attribute)} <= C_SIGNALS["attributes"]:
+        return False
+    used = {n.id for n in nodes if isinstance(n, ast.Name)} & set(dir(builtins))
+    if not used <= C_SIGNALS["builtins"]:
+        return False
+    texts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, bytes)}
+    if not texts <= C_SIGNALS["names asked of the session"]:
+        return False
+    # ``library["name"]`` also finds a function, so square brackets are for types only.
+    types = [n.annotation for n in nodes if isinstance(n, ast.arg | ast.AnnAssign) and n.annotation]
+    types += [n.returns for n in nodes if isinstance(n, ast.FunctionDef) and n.returns]
+    in_types = {id(m) for t in types for m in ast.walk(t)}
+    if any(isinstance(n, ast.Subscript) and id(n) not in in_types for n in nodes):
+        return False
+    # A library is opened by the name of a constant that is set once, to one of the two paths.
+    values: dict[str, list[object]] = {}
+    for n in nodes:
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            values.setdefault(n.id, []).append(None)
+    for n in tree.body:
+        if (
+            isinstance(n, ast.Assign)
+            and isinstance(n.targets[0], ast.Name)
+            and isinstance(n.value, ast.Constant)
+        ):
+            values[n.targets[0].id].append(n.value.value)
+    good = {name for name, v in values.items() if len(v) == 2 and v[1] in C_LIBRARIES}
+    opened = [n for n in nodes if isinstance(n, ast.Attribute) and n.attr == "CDLL"]
+    in_types_or_called = [n for n in opened if id(n) not in in_types]
+    calls = [n for n in nodes if isinstance(n, ast.Call) and n.func in in_types_or_called]
+    return len(calls) == len(in_types_or_called) and all(
+        not c.keywords
+        and len(c.args) == 1
+        and isinstance(c.args[0], ast.Name)
+        and c.args[0].id in good
+        for c in calls
+    )
+
+
+def test_signals_asks_macos_only_for_idle_time_and_the_lock() -> None:
+    assert _asks_macos_only_for_these((PACE_DIR / "signals.py").read_text())
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from ctypes import CDLL",
+        "import ctypes as c",
+        "import ctypes.util",
+        "import ctypes\nctypes.cdll.x",
+        "import ctypes\nctypes.CDLL('/usr/lib/libSystem.dylib')",
+        "import ctypes\nlib.CGEventTapCreate()",
+        "import ctypes\nlib.CGWindowListCopyWindowInfo()",
+        "import ctypes\ngetattr(lib, 'CGEvent' + 'TapCreate')()",
+        "import ctypes\nctypes.CDLL(None).system(b'x')",
+        "import ctypes\nctypes.CDLL(None)",
+        "import ctypes\nctypes.CDLL('libc.dylib').socket(2, 1, 0)",
+        "import ctypes\nlib['CGEventTapCreate']()",
+        "import ctypes\nlib.__getattr__('CGEventTapCreate')()",
+        "import ctypes\nctypes.LibraryLoader(ctypes.CDLL).LoadLibrary('libc.dylib')",
+        "import ctypes\nlib.CFStringCreateWithCString(None, b'kCGSSessionUserNameKey', 0)",
+        "import ctypes\nlib.CFStringCreateWithCString(None, 'kCGSSession'.encode(), 0)",
+        "import ctypes\nopen_it = ctypes.CDLL\nopen_it('x')",
+        "import ctypes\nP = '/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics'"
+        "\nP = 'libc.dylib'\nctypes.CDLL(P)",
+        "import ctypes\n__import__('os')",
+        "from operator import attrgetter",
+    ],
+)
+def test_the_c_exception_cannot_be_stretched(source: str) -> None:
+    assert not _asks_macos_only_for_these(source)
 
 
 def test_busy_span_has_only_start_and_end_fields() -> None:
