@@ -34,8 +34,9 @@ FORBIDDEN_IMPORTS = frozenset(
         "ctypes",
     }
 )
-# Only to start Apple's notification tool; the test below holds it to that.
-ALLOWED_HERE = {"nudge.py": {"subprocess"}}
+# Only to start Apple's notification tool, and to ask macOS for a few values. The tests below
+# hold each file to that.
+ALLOWED_HERE = {"nudge.py": {"subprocess"}, "signals.py": {"ctypes"}}
 
 
 def _pace_files() -> list[Path]:
@@ -114,6 +115,63 @@ def test_nudge_starts_only_apples_notification_tool() -> None:
 )
 def test_the_exception_cannot_be_stretched(source: str) -> None:
     assert not _starts_only_osascript(source)
+
+
+C_LIBRARIES = {
+    f"/System/Library/Frameworks/{name}.framework/{name}"
+    for name in ("CoreGraphics", "CoreFoundation")
+}
+C_FUNCTION = re.compile(r"^(CG|CF|AX|IO|NS|SC|objc|dl)[A-Z_]\w*$")
+C_FUNCTIONS = {
+    "CGEventSourceSecondsSinceLastEventType",
+    "CGSessionCopyCurrentDictionary",
+    "CFStringCreateWithCString",
+    "CFDictionaryGetValue",
+    "CFGetTypeID",
+    "CFBooleanGetTypeID",
+    "CFBooleanGetValue",
+    "CFRelease",
+}
+
+
+def _asks_macos_only_for_these(source: str) -> bool:
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "ctypes":
+            return False
+        if isinstance(n, ast.Import) and any(
+            a.name.split(".")[0] == "ctypes" and (a.asname or a.name != "ctypes") for a in n.names
+        ):
+            return False
+        if isinstance(n, ast.Name) and n.id in {"getattr", "eval", "exec", "vars"}:
+            return False
+        if isinstance(n, ast.Attribute) and n.attr in {"cdll", "pythonapi", "PyDLL", "util"}:
+            return False
+    texts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    called = {n.attr for n in nodes if isinstance(n, ast.Attribute) and C_FUNCTION.match(n.attr)}
+    return {t for t in texts if t.startswith("/")} <= C_LIBRARIES and called <= C_FUNCTIONS
+
+
+def test_signals_asks_macos_only_for_idle_time_and_the_lock() -> None:
+    assert _asks_macos_only_for_these((PACE_DIR / "signals.py").read_text())
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from ctypes import CDLL",
+        "import ctypes as c",
+        "import ctypes.util",
+        "import ctypes\nctypes.cdll.x",
+        "import ctypes\nctypes.CDLL('/usr/lib/libSystem.dylib')",
+        "import ctypes\nlib.CGEventTapCreate()",
+        "import ctypes\nlib.CGWindowListCopyWindowInfo()",
+        "import ctypes\ngetattr(lib, 'CGEvent' + 'TapCreate')()",
+    ],
+)
+def test_the_c_exception_cannot_be_stretched(source: str) -> None:
+    assert not _asks_macos_only_for_these(source)
 
 
 def test_busy_span_has_only_start_and_end_fields() -> None:
