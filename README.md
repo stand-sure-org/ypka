@@ -1,5 +1,39 @@
-Your Personal Knowledge Assistant (ypka)
-pronunciation "Yippee-ki-yay"
+# ypka
+
+**Start every morning knowing what is waiting on you, without sending your work to the cloud.**
+
+ypka is Your Personal Knowledge Assistant. Say it like "Yippee-ki-yay".
+
+The state of your work is spread across pull requests, failing checks, alerts and yesterday's half-finished decisions, and
+the first half hour of the day goes to piecing it back together. ypka does that for you: it reads what
+[SeeSaw](https://github.com/stand-sure-org/SeeSaw) noted, asks GitHub too if you want, and writes one page with what waits on you, what was
+done, what was decided and what is still open.
+
+- **Your models, your computer.** Local models in [Ollama](https://ollama.com) write the page and check it.
+- **Read-only.** It looks at GitHub and never changes anything there.
+- **Yours to question.** An agent on the same computer can read the pages over MCP, if you allow it.
+- **It also tells you to stop.** A separate module, pace, reminds you to take a break.
+
+> **Status: early, in build.** You run it from a clone of this repository. The
+> [project page](https://standsure.io/ypka.html) has the short tour.
+
+## Get started
+
+You need Python 3.13 or later, [uv](https://docs.astral.sh/uv/), Ollama with two local models, SeeSaw, which the digest
+reads from, and [fnox](https://fnox.jdx.dev) for SeeSaw's password.
+
+1. Clone the repository and install: `uv sync --group dev`.
+2. Name your projects in [`config.toml`](#the-digests-settings).
+3. Write your first page: `fnox exec -- uv run ypka digest`.
+
+```mermaid
+flowchart LR
+    S["SeeSaw memos"] --> C["digest collect"]
+    G["GitHub, read-only"] --> P["digest page<br/>(local models)"]
+    C --> P --> D["Your daily page"]
+    D --> R["digest review<br/>you, in the browser"]
+    D --> M["digest serve<br/>a local agent, over MCP"]
+```
 
 ## Modules
 
@@ -22,6 +56,8 @@ which needs pyxis and a signing identity. It starts every hour, since SeeSaw kee
 memos for 24 hours only, and tells you when two runs in a row fail. A Focus hides that
 notification, so you may put a program of your own named `tell` in `~/Library/Application Support/ypka/digest/`: it gets
 the text as its argument, and an exit code other than 0 brings the notification back. The log is `~/Library/Logs/ypka-digest.log`.
+
+### The digest's settings
 
 `collect` and `page` run each half alone. The page needs [Ollama](https://ollama.com) with two local models,
 and `~/Library/Application Support/ypka/digest/config.toml`:
@@ -50,7 +86,10 @@ See [the decision](.specify/features/email-triage/DECISION.md).
 
 **pace** (first trial): reminds you to take a break when you have worked for 50 minutes, and again at 90. It knows only
 how long ago the keyboard or mouse was used and whether the screen is locked. Nothing leaves your Mac.
-See [the specification](.specify/features/pace/SPEC.md). It can't see your calendar yet, so it may nudge you in a meeting.
+See [the specification](.specify/features/pace/SPEC.md). It never opens your calendar. It waits during a meeting only if
+`busy.json`, a file of busy times and nothing else, is there and fresh. `uv run python -m ypka.pace.calendar_export` writes
+that file from a JSON export that you name as `calendar_source_path` in pace's `settings.toml`. Nothing runs the exporter for
+you yet, so without it pace may nudge you in a meeting.
 
 ```
 uv run python -m ypka.pace run                  # look once a minute, until ctrl-c
